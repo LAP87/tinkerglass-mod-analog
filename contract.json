@@ -24,7 +24,9 @@
     },
     "l1c_dump_base_ptr": { "zv902": 1897932672, "zv300": 1897930204 },
     "l1c_rxdfe_dump_ctl": { "zv902": 1897936436, "zv300": 1897934436 },
-    "iq_dump_fallback": 1342308352
+    "iq_dump_fallback": 1342308352,
+    "$comment_twin": "Reading the radio's transfer memory through a cached mapping (view/radio.c, twins_find) opens this device once; empty skips the optimization and keeps the uncached copy. N3's kernel refuses /dev/mem reads of System RAM.",
+    "twin_mem": { "zv902": "/dev/mem", "zv300": "" }
   },
   "symbols": {
     "$comment": "The radio application firmware's Thumb-2 functions (bit 0 set), per platform, used by hook/hook.c. zv300 values from analog-n3 (N3 fw 01.00.0900); dev_control and pkt_init (small pieces: a USB packet sent without a copy) read in both firmwares' own code, 2026-12-19).",
