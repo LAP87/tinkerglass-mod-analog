@@ -466,6 +466,11 @@ int main(void) {
     /* The weak detector moves a live lock to the opposite half line without a falling edge. */
     fm_cvbs_demod_t move = { .line_ctr = 1000, .vh_line = 999, .vh_n = 12, .vw_best = 1.0f,
         .vw_at = 1985, .vw_last = 1461, .vw_hits = 1, .v_locked = 1, .cur_line = 8, .vs_frac = 0.25f };
+    fm_cvbs_demod_t acquire = move;
+    acquire.v_locked = acquire.vw_hits = 0;
+    acquire.cur_line = 80;
+    CHECK(!half_line_field(&acquire) && acquire.phase_changed && acquire.cur_line < 20,
+          "first lock rewound a partial field without retiring its rows");
     for (int line = 100; line <= 101; line++) {
         move.cur_line = line;
         CHECK(half_line_field(&move) == (line > 100), "wrong field end at line %d", line);

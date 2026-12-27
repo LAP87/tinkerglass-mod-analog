@@ -70,6 +70,7 @@ static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     field_t f[FIELDS];
     unsigned begun, taken;      /* fields started by the decoder / finished by the scaler */
+    int reset_history[FIELDS];
     int lines[FIELDS];          /* decoded so far */
     double sent[FIELDS];        /* when the last of them was complete on the air, but for the radio's constant delay */
     int state[FIELDS];          /* GROWING, SHOW, or DROP */
@@ -240,6 +241,7 @@ static void *scaler(void *arg) {
         while (P.taken == P.begun && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
         const int quit = P.quit;
         const unsigned i = P.taken % FIELDS;
+        if (!quit && P.reset_history[i]) calm.h = 0;
         pthread_mutex_unlock(&P.mu);
         if (quit) return NULL;
 
@@ -336,6 +338,7 @@ static fm_cvbs_demod_t D;
 static struct {
     field_t *f; unsigned slot; int lines;       /* the field being decoded; NULL: nobody wants it */
     parity_t parity;
+    int reset_history;
     uint32_t hsync0;                            /* the decoder's line sync count when it began */
     unsigned jumps, steps;                      /* noise(), of this field */
     unsigned fields, synced;
@@ -379,7 +382,10 @@ static void field_begin(void) {
     K.done = 0;
     /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
     static int v_locked;
-    if (D.phase_changed || (D.v_locked && !v_locked)) memset(&V.parity, 0, sizeof V.parity);
+    if (D.phase_changed || (D.v_locked && !v_locked)) {
+        memset(&V.parity, 0, sizeof V.parity);
+        V.reset_history = 1;   /* carry across a full queue to the next published field */
+    }
     D.phase_changed = 0;
     v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
@@ -387,6 +393,8 @@ static void field_begin(void) {
     pthread_mutex_lock(&P.mu);
     if (P.begun - P.taken < FIELDS) {
         V.slot = P.begun % FIELDS;
+        P.reset_history[V.slot] = V.reset_history;
+        V.reset_history = 0;
         V.f = &P.f[V.slot];
         V.f->h = D.out_h == 288 ? 288 : 240;
         V.f->lower = lower;
