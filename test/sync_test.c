@@ -466,6 +466,15 @@ int main(void) {
     /* The weak detector moves a live lock to the opposite half line without a falling edge. */
     fm_cvbs_demod_t move = { .line_ctr = 1000, .vh_line = 999, .vh_n = 12, .vw_best = 1.0f,
         .vw_at = 1985, .vw_last = 1461, .vw_hits = 1, .v_locked = 1, .cur_line = 8, .vs_frac = 0.25f };
+    for (int h = 240; h <= 288; h += 48) {
+        for (int missing = 0; missing <= 1; missing++) {
+            fm_cvbs_demod_t end = move;
+            end.out_h = h;
+            end.cur_line = h + (h == 288 ? 23 : 20) - missing;
+            CHECK(half_line_field(&end) && end.incomplete_field == missing,
+                  "wrong active row boundary for height %d with %d missing", h, missing);
+        }
+    }
     fm_cvbs_demod_t acquire = move;
     acquire.v_locked = acquire.vw_hits = 0;
     acquire.cur_line = 80;
@@ -474,6 +483,7 @@ int main(void) {
     for (int line = 100; line <= 101; line++) {
         move.cur_line = line;
         CHECK(half_line_field(&move) == (line > 100), "wrong field end at line %d", line);
+        CHECK(move.incomplete_field == (line > 100), "partial field published at line %d", line);
         CHECK(move.phase_changed && move.cur_line < 20 && move.frames_completed == (line > 100),
               "lost rephase or counted a partial field at line %d", line);
         move.phase_changed = 0; move.vw_best = 1.0f; move.vw_hits = 1; move.vw_last = 1461;

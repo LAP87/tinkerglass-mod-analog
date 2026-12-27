@@ -2315,11 +2315,13 @@ static int half_line_field(fm_cvbs_demod_t *d)
     for (uint32_t k = 1; k <= 3u && !len; k++)
         if (gap % k == 0u && ((gap / k >= 524u && gap / k <= 526u) || (gap / k >= 624u && gap / k <= 626u))) len = gap / k;
     const int since = (int)(d->line_ctr - at / 2u), half = (int)(at & 1u);
+    const int active_end = d->out_h == 288 ? 23 + 288 : 20 + 240;
     if (len) std_vote(d, (int)(len / 2u));
     if (d->v_locked && 2 * (d->cur_line - since) + (d->vs_frac >= 0.5f) == half) { d->vw_hits = 0; return 0; }
     d->vw_hits = len ? d->vw_hits + 1 : 0;
     if (d->vw_hits < (d->v_locked ? 2 : 1)) return 0;
     const int done = d->cur_line > 100;
+    if (done && d->cur_line < active_end) d->incomplete_field = 1;
     if (done) d->frames_completed++;
     d->lines_last_field = (int)(len / 2u);
     if (d->v_locked || (!done && d->cur_line > since)) d->phase_changed = 1;

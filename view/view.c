@@ -387,6 +387,7 @@ static void field_begin(void) {
         V.reset_history = 1;   /* carry across a full queue to the next published field */
     }
     D.phase_changed = 0;
+    D.incomplete_field = 0;
     v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
@@ -747,7 +748,8 @@ static void decode(block_t *b) {
         noise(ph, (int)k);
         const int ends = fm_cvbs_process_phase8(&D, ph, k) > 0;
         V.sent = b->ideal - (n - k + (unsigned)D.ph_pend_n + D.vb_len - (double)D.line_start) * 1e6 / RADIO_RATE;
-        if (ends) { field_end(b->t_us); field_begin(); fields_tell(b, b->pos + (unsigned)b->n - (n - k)); }
+        if (D.incomplete_field) field_restart();
+        else if (ends) { field_end(b->t_us); field_begin(); fields_tell(b, b->pos + (unsigned)b->n - (n - k)); }
         else if (D.phase_changed) field_restart();
         else field_grow(D.cur_line - (D.out_h == 288 ? 23 : 20));
         K.samples += k;
