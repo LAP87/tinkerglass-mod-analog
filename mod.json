@@ -242,7 +242,7 @@
       "label": "Cross-colour filter",
       "default": false,
       "live": true,
-      "help": "NTSC: where the line comb leaves a rainbow fringe on slanted luma edges (fine detail, fences, blinds), the colour there is softened to its own low-pass. Fine still colour and PAL are unchanged. Applies at once."
+      "help": "NTSC: less rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches); colour on such edges gets a little paler. PAL is unchanged. Applies at once."
     },
     "weak_recovery": {
       "type": "bool",
