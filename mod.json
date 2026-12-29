@@ -237,6 +237,13 @@
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
     },
+    "cross_colour": {
+      "type": "bool",
+      "label": "Cross-colour filter",
+      "default": false,
+      "live": true,
+      "help": "NTSC: less rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches); colour on such edges gets a little paler. PAL is unchanged. Applies at once."
+    },
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",

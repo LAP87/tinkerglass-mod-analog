@@ -95,6 +95,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
+| `cross_colour` | off | NTSC: less of the rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches). Where a line's brightness differs from the line before's, the colour there is softened and halved ([below](#colour-on-the-edges-of-text)). Not used on a weak link, where the colour is softened anyway. PAL is unchanged. Applies at once. |
 | `weak_recovery` | off | All four antennas at 20 MHz: on a weak link the receiver follows the carrier and takes the phase in a band a third as wide: far fewer dots and torn lines at the edge of range, a strong signal unchanged. [FOLLOW.md](FOLLOW.md). Applies at once. |
 | `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
 | `weak_picture` | on | On a weak link the decoder narrows its bandwidth as the noise grows (below): much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is decoded exactly as with it off. Applies at once. |
@@ -340,6 +341,26 @@ does not reach DJI's UI.
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
 flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip_poll.c)); measured on the bench with eight
 clips stored: the four cores' idle 15.5 % -> 23 %.
+
+### Colour on the edges of text
+
+NTSC's colour sits on top of the picture's fine detail, so a sharp edge also looks like colour. The mean with the line before
+takes that out only where both lines show the same: the ends, corners and slants of the OSD's letters came out as a rainbow.
+`cross_colour` compares the brightness of the two lines and, from 28 codes of difference on (all of it from 60), goes over to half
+of the colour's own low-pass along the line. Going by the brightness is fpvDROID's idea (Auburn), written anew.
+
+Offline, on recordings of a standing camera, against the mean of many frames, in which the false colour cancels (2026-12-29):
+
+| | text edges, off → on | other edges, off → on |
+|---|---|---|
+| Pixels with a wrong colour (over 24 codes), four recordings, % | 9.6-17.4 → 0.7-3.9 | 9.0-25.2 → 0.6-3.8 |
+| Colour error, codes rms | 15.0-20.4 → 7.5-10.0 | 17.4-25.4 → 8.2-10.2 |
+| Colour kept, three recordings, % | 61-78 | 74-88 |
+
+Away from edges 98 to 99.8 % of the colour is kept.
+
+The price is paler colour on edges between bright and dark, and time: 0.5 to 0.9 ms a field on the G3 (about 1 % of its processor,
+measured there on two of the recordings), 2 to 3 us for each line. Nothing waits for another line or field.
 
 A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
 
