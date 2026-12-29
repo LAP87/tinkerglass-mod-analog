@@ -1130,6 +1130,7 @@ int main(int argc, char **argv) {
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
     D.no_weak = !set.weak_picture;
+    D.xc_on = set.cross_colour;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
@@ -1218,6 +1219,7 @@ int main(int argc, char **argv) {
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost);
                 D.no_weak = !set.weak_picture;
+                D.xc_on = set.cross_colour;
                 D.late_core = g_calm;
             }
             later_call(LATER_READ, settings_fetch);

@@ -28,6 +28,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->wide = TG_TUNE_WIDE_DEFAULT;
     s->combine = TG_ANTS_DEFAULT;
     s->shape = PIC_SHAPE_43;
+    s->cross_colour = 0;
     s->click_filter = 2;
     s->temporal = 1;
     s->channel_filter = 1;
@@ -62,6 +63,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
         if (!strcmp(line, "cp_offload")) s->cp_offload = TG_CAPS_CP ? on(v, 1) : 0;
+        if (!strcmp(line, "cross_colour")) s->cross_colour = on(v, 0);
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);

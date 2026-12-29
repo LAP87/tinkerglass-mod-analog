@@ -151,7 +151,7 @@ EXPORT void DuStatusMenuStatusMenuDataSource__Init(void *self, void *link, void 
 EXPORT void *DuUAVUAV__GetName(void *self)
 {
     REAL(void *, DuUAVUAV__GetName, void *);
-    void *s = t_title && g_new_str ? g_new_str("ANALOG") : NULL;
+    void *s = t_title && g_new_str ? g_new_str("Analog") : NULL;
     return s ? s : real ? real(self) : NULL;
 }
 

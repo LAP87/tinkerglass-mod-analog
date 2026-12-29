@@ -5,7 +5,7 @@
   "name": "Analog FPV",
   "version": "0.9.0",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
-  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas (maximum-ratio combining) for a steadier picture on weak links. Band search lists active channels. Adds ANALOG to the Select Aircraft menu. Stable on Goggles 3 (firmware 01.00.1600), new on Goggles N3 (01.00.0900).",
+  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas (maximum-ratio combining) for a steadier picture on weak links. Band search lists active channels. Adds Analog to the Select Aircraft menu. Stable on Goggles 3 (firmware 01.00.1600), new on Goggles N3 (01.00.0900).",
   "images": [
     "docs/screenshots/aircraft-list.png",
     "docs/screenshots/bottom-menu.png",
@@ -50,7 +50,7 @@
   "capabilities": [
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3)",
-    "adds an ANALOG row to the stock Select Aircraft menu",
+    "adds an Analog row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on, also on two pushes of Back, when another mod asks for it or, if set, by itself",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
@@ -237,6 +237,13 @@
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
     },
+    "cross_colour": {
+      "type": "bool",
+      "label": "Cross-colour filter",
+      "default": false,
+      "live": true,
+      "help": "NTSC: less rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches); colour on such edges gets a little paler. PAL is unchanged. Applies at once."
+    },
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",
@@ -352,7 +359,7 @@
     "order": 25,
     "glyph": "picture",
     "idle": "Off",
-    "hint": "In Select Aircraft, pick ANALOG",
+    "hint": "In Select Aircraft, pick Analog",
     "card": true,
     "footer": "Analog",
     "pills": [

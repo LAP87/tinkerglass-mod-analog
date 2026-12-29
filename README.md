@@ -1,7 +1,7 @@
 # Analog FPV (`analog`)
 
 Analog 5.8 GHz video on the DJI Goggles 3 and Goggles N3, received by their own radio. No receiver module, no PC, nothing
-to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
+to solder: **Analog** is one more aircraft in the stock Select Aircraft menu.
 
 ```
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
@@ -14,7 +14,7 @@ transmitter, on the bench and in flight. What was validated and what was not is 
 
 ## Using it
 
-1. Middle button > **Status** > **Switch** > **ANALOG**. If a channel is remembered it tunes straight to it; on the first
+1. Middle button > **Status** > **Switch** > **Analog**. If a channel is remembered it tunes straight to it; on the first
    entry the matrix opens on **R1 (5658 MHz)**. Press **OK** to tune or move to another channel.
    From R1 with no saved channel, **Up → OK** opens search options without scanning.
    To tune the saved channel from the matrix, press **Up** until you reach the top bar.
@@ -56,7 +56,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even. Back pushed twice over the picture starts or stops one |
 | Album | the picture pauses while a video plays and comes back by itself |
-| Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
+| Flying O4 | Analog, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying, or set [Power save](#power-save) |
 | Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
 
@@ -95,6 +95,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
+| `cross_colour` | off | NTSC: less of the rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches). Where a line's brightness differs from the line before's, the colour there is softened and halved ([below](#colour-on-the-edges-of-text)). Not used on a weak link, where the colour is softened anyway. PAL is unchanged. Applies at once. |
 | `weak_recovery` | off | All four antennas at 20 MHz: on a weak link the receiver follows the carrier and takes the phase in a band a third as wide: far fewer dots and torn lines at the edge of range, a strong signal unchanged. [FOLLOW.md](FOLLOW.md). Applies at once. |
 | `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
 | `weak_picture` | on | On a weak link the decoder narrows its bandwidth as the noise grows (below): much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is decoded exactly as with it off. Applies at once. |
@@ -310,7 +311,7 @@ shown instead.
 picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
 radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
 
-**The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
+**The stock UI.** The preload adds the Analog row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder. After boot the recorder can still be listening to the wireless feed. In analog that leaves the
 timer at `00:00` and creates no file. The worker switches the idle recorder to the display's write-back and
 checks the source before starting an analog recording. An early REC waits up to one second for confirmation.
@@ -340,6 +341,26 @@ does not reach DJI's UI.
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
 flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip_poll.c)); measured on the bench with eight
 clips stored: the four cores' idle 15.5 % -> 23 %.
+
+### Colour on the edges of text
+
+NTSC's colour sits on top of the picture's fine detail, so a sharp edge also looks like colour. The mean with the line before
+takes that out only where both lines show the same: the ends, corners and slants of the OSD's letters came out as a rainbow.
+`cross_colour` compares the brightness of the two lines and, from 28 codes of difference on (all of it from 60), goes over to half
+of the colour's own low-pass along the line. Going by the brightness is fpvDROID's idea (Auburn), written anew.
+
+Offline, on recordings of a standing camera, against the mean of many frames, in which the false colour cancels (2026-12-29):
+
+| | text edges, off → on | other edges, off → on |
+|---|---|---|
+| Pixels with a wrong colour (over 24 codes), four recordings, % | 9.6-17.4 → 0.7-3.9 | 9.0-25.2 → 0.6-3.8 |
+| Colour error, codes rms | 15.0-20.4 → 7.5-10.0 | 17.4-25.4 → 8.2-10.2 |
+| Colour kept, three recordings, % | 61-78 | 74-88 |
+
+Away from edges 98 to 99.8 % of the colour is kept.
+
+The price is paler colour on edges between bright and dark, and time: 0.5 to 0.9 ms a field on the G3 (about 1 % of its processor,
+measured there on two of the recordings), 2 to 3 us for each line. Nothing waits for another line or field.
 
 A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
 
@@ -411,7 +432,7 @@ In the mod's run folder (`run/analog/`):
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
-## The ANALOG row
+## The Analog row
 
 The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
 a late thread:
@@ -420,11 +441,11 @@ a late thread:
 |---|---|
 | `DuStatusMenuUavSwitchItemMenuDataSource` vtable slot 11, `Size` | stock count + 1 |
 | same vtable, slot 12, `At` | the extra index returns a copy of a stock tile with our title and picture |
-| GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the ANALOG index runs our action, the rest goes to the stock setter |
+| GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the Analog index runs our action, the rest goes to the stock setter |
 
 Each pointer must hold what the dynamic linker bound it to, or nothing is replaced. Another mod may wrap these
 functions (`aircraft_list` wraps `At` to leave rows out); the replacements then call through its wrapper, and the
-ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that is listed.
+Analog row stays after DJI's rows, with a copy of the first aircraft tile that is listed.
 
 ## Safety
 
