@@ -1,7 +1,7 @@
 # Analog FPV (`analog`)
 
 Analog 5.8 GHz video on the DJI Goggles 3 and Goggles N3, received by their own radio. No receiver module, no PC, nothing
-to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
+to solder: **Analog** is one more aircraft in the stock Select Aircraft menu.
 
 ```
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
@@ -14,7 +14,7 @@ transmitter, on the bench and in flight. What was validated and what was not is 
 
 ## Using it
 
-1. Middle button > **Status** > **Switch** > **ANALOG**. If a channel is remembered it tunes straight to it; on the first
+1. Middle button > **Status** > **Switch** > **Analog**. If a channel is remembered it tunes straight to it; on the first
    entry the matrix opens on **R1 (5658 MHz)**. Press **OK** to tune or move to another channel.
    From R1 with no saved channel, **Up → OK** opens search options without scanning.
    To tune the saved channel from the matrix, press **Up** until you reach the top bar.
@@ -56,7 +56,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even. Back pushed twice over the picture starts or stops one |
 | Album | the picture pauses while a video plays and comes back by itself |
-| Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
+| Flying O4 | Analog, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying, or set [Power save](#power-save) |
 | Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
 
@@ -310,7 +310,7 @@ shown instead.
 picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
 radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
 
-**The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
+**The stock UI.** The preload adds the Analog row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder. After boot the recorder can still be listening to the wireless feed. In analog that leaves the
 timer at `00:00` and creates no file. The worker switches the idle recorder to the display's write-back and
 checks the source before starting an analog recording. An early REC waits up to one second for confirmation.
@@ -411,7 +411,7 @@ In the mod's run folder (`run/analog/`):
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
-## The ANALOG row
+## The Analog row
 
 The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
 a late thread:
@@ -420,11 +420,11 @@ a late thread:
 |---|---|
 | `DuStatusMenuUavSwitchItemMenuDataSource` vtable slot 11, `Size` | stock count + 1 |
 | same vtable, slot 12, `At` | the extra index returns a copy of a stock tile with our title and picture |
-| GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the ANALOG index runs our action, the rest goes to the stock setter |
+| GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the Analog index runs our action, the rest goes to the stock setter |
 
 Each pointer must hold what the dynamic linker bound it to, or nothing is replaced. Another mod may wrap these
 functions (`aircraft_list` wraps `At` to leave rows out); the replacements then call through its wrapper, and the
-ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that is listed.
+Analog row stays after DJI's rows, with a copy of the first aircraft tile that is listed.
 
 ## Safety
 
