@@ -75,14 +75,13 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define TUNE_LAYOUT          TG_TUNE_LAYOUT
 #define PK_N3                (TG_CP_LAYOUT == 2)     /* its USB requests, where the CP writes, what it reports */
 #define TUNE_CUR_NF          TG_TUNE_CUR_NF
-#define TUNE_CUR_NF_SHIFT    TG_TUNE_CUR_NF_SHIFT
 #define TUNE_SCAN_BW         TG_TUNE_SCAN_BW
 #define TUNE_SLOT_A          TG_TUNE_SLOT_A
 #define TUNE_SLOT_BW         TG_TUNE_SLOT_BW
 #define TUNE_SLOT_B          TG_TUNE_SLOT_B
 #define TUNE_SLOT_B_BW       TG_TUNE_SLOT_B_BW
 static const uint32_t tune_stock[5] = TG_TUNE_STOCK;
-static inline uint32_t tune_cur_nf(void) { return (REG32(TUNE_CUR_NF) >> TUNE_CUR_NF_SHIFT) & 0xffffu; }
+static inline uint32_t tune_cur_nf(void) { return REG32(TUNE_CUR_NF) & 0xffffu; }
 /* The four receivers: a counter of milliseconds while a window is open (of all four, also those whose radio chip is off),
  * the mean of I^2 + Q^2 over the last one */
 #define RXDFE_TICKS(i)       (TG_RXDFE_TICKS_BASE + 0x1000u * (i))

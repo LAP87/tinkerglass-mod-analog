@@ -1,7 +1,7 @@
 {
   "$comment": "The analog mod's own values; docs/mods.md \"A mod's own contract\".",
   "radio": {
-    "$comment": "The radio's receive hook and the boot loader tables view/load.c writes before it starts (view/load.c, hook/hook.c). Addresses are the boot loader's view of the radio's memory. Every band entry is checked against its stock word before writing; a stock word of 0 means not known on that platform: it is logged, not checked. zv300's were read from a freshly loaded radio on 2026-12-18 (01.00.0900). Symbols are the application firmware's Thumb-2 functions (bit 0 set); 0x6110bcc9/ca..d1 are the boot loader's jump table by partition (mb address 0x06 = start the firmware). zv902 = Goggles 3 fw 01.00.1600; zv300 = Goggles N3 fw 01.00.0900 (values from analog-n3).",
+    "$comment": "The radio's receive hook and the boot loader tables view/load.c writes before it starts (view/load.c, hook/hook.c). Addresses are the boot loader's view of the radio's memory. Every band entry is checked against its stock word before writing; a stock word of 0 means not known on that platform: it is logged, not checked. zv300's were read from a freshly loaded radio (01.00.1500, 2026-12-29). Symbols are the application firmware's Thumb-2 functions (bit 0 set); 0x6110bcc9/ca..d1 are the boot loader's jump table by partition (mb address 0x06 = start the firmware). zv902 = Goggles 3 fw 01.00.1600; zv300 = Goggles N3 fw 01.00.1500.",
     "hook_at": 331776,
     "hook_max": 24576,
     "hook_min": 1024,
@@ -29,7 +29,7 @@
     "twin_mem": { "zv902": "/dev/mem", "zv300": "" }
   },
   "symbols": {
-    "$comment": "The radio application firmware's Thumb-2 functions (bit 0 set), per platform, used by hook/hook.c. zv300 values from analog-n3 (N3 fw 01.00.0900); dev_control and pkt_init (small pieces: a USB packet sent without a copy) read in both firmwares' own code, 2026-12-19).",
+    "$comment": "The radio application firmware's Thumb-2 functions (bit 0 set), per platform, used by hook/hook.c. zv300: fw 01.00.1500, each function matched with the one analog-n3 names in 01.00.0900 or with the Goggles 3's; dev_control and pkt_init: small pieces, a USB packet sent without a copy.",
     "omc_init": { "zv902": 42533, "zv300": 142737 },
     "kal_task_create": { "zv902": 123857, "zv300": 123857 },
     "vtask_delay": { "zv902": 202761, "zv300": 202761 },
@@ -44,7 +44,7 @@
     "pool_put": { "zv902": 0, "zv300": 138409 }
   },
   "tune": {
-    "$comment": "The L1C scan/tune words and where it reports what is tuned, per platform. layout 1 (zv902 Goggles 3): scan_bw/slot_a/slot_bw/slot_b/slot_b_bw are G3 SCAN_SLOT0_A, SLOT1_A, SLOT1_BW, SLOT0_B, SLOT1_B; cur_nf_shift 0 (channel in the low 16 bits of cur_nf); stock restored for digital O4. layout 2 (zv300 Goggles N3, values and layout from analog-n3, live on fw 01.00.0900): scan_bw = L1C_SCAN_BW (bandwidth in the high 16 bits), slot_a = SCAN_SLOT0, slot_bw = SCAN_SLOT1; tune writes two words ((slot_a & 0xffff) | nf<<16, (slot_bw & 0xffff0000) | nf); cur_nf_shift 16 (channel in the high 16 bits); restore sets the bandwidth to 5 and stock[1], stock[2]. slot_b and slot_b_bw are unused on zv300. open_* and hold_*: zv300's two words in L1C2's search, from OpenN3Display. open (movs r2, #2) keeps the receiver listening and is written by the loader; hold (beq 0x73029e34 -> b 0x73029e34) keeps the channel slot and is stock while tuning. zv902 has its own in 'search'. wide_default: 1 = 20 MHz without a setting, as mod.json shows it (zv300: flown on 2026-12-19). zv300: only the search's slot 1 takes the bandwidth, slot 0 stays at 10 MHz. slot_ms_at = the search's count of milliseconds, from which it takes its slot (480 ms each); slot_now_at = the word with the slot it is on in bits 8-15 (read in the search's code, 2026-12-19).",
+    "$comment": "The L1C scan/tune words and where it reports what is tuned, per platform. layout 1 (zv902 Goggles 3): scan_bw/slot_a/slot_bw/slot_b/slot_b_bw are G3 SCAN_SLOT0_A, SLOT1_A, SLOT1_BW, SLOT0_B, SLOT1_B; cur_nf has the channel in its low 16 bits; stock restored for digital O4. layout 2 (zv300 Goggles N3, 01.00.1500): the search goes through a list, list_n_at entries of channel (low 16 bits) and bandwidth (high) at list_at, by its own count of milliseconds, slot_ms_at, 480 ms an entry; slot_now_at has the entry it is on in bits 8-15. A tune writes the entry the search is not on, moves the count there and holds it: hold_at, a branch in the search, the Goggles 3's word for word. The list and the count go back to what they were on the way to digital. scan_bw, slot_a, slot_b, their bandwidths and stock are layout 1's only. wide_default: 1 = 20 MHz without a setting, as mod.json shows it.",
     "layout": { "zv902": 1, "zv300": 2 },
     "cur_nf": { "zv902": 1898221436, "zv300": 1898219660 },
     "scan_bw": { "zv902": 1898474160, "zv300": 0 },
@@ -54,7 +54,6 @@
     "slot_b_bw": { "zv902": 1898474184, "zv300": 0 },
     "list_at": { "zv902": 0, "zv300": 1898472372 },
     "list_n_at": { "zv902": 0, "zv300": 1898472368 },
-    "cur_nf_shift": { "zv902": 0, "zv300": 0 },
     "hold_at": { "zv902": 0, "zv300": 1929553644 },
     "hold_stock": { "zv902": 0, "zv300": 3760709958 },
     "hold_ours": { "zv902": 0, "zv300": 3776635163 },
@@ -82,14 +81,14 @@
     "quick_dc_ours": { "zv902": 0, "zv300": 1935537007 }
   },
   "ring": {
-    "$comment": "The receive ring and frame buffer in SHARERAM: base, ms = ring length in 122880-byte subframes (6 at 0x732f0000, measured quiet at 20 MHz on the Goggles 3; on the N3 the stock radio wrote 0x73200000..0x73277fff only, at 10 and 20 MHz, with and without the seize flag, 2026-12-19). mpu_rasr: MPU region 13 (2 MiB at 0x73200000), 0x732c0000..0x733bffff cached (subregion mask 0x87).",
+    "$comment": "The receive ring and frame buffer in SHARERAM: base, ms = ring length in 122880-byte subframes (6 at 0x732f0000, measured quiet at 20 MHz on the Goggles 3; on the N3 0x73200000..0x73277fff was all the stock radio wrote, at 10 and 20 MHz, 01.00.0900, 2026-12-19). mpu_rasr: MPU region 13 (2 MiB at 0x73200000), 0x732c0000..0x733bffff cached (subregion mask 0x87).",
     "base": { "zv902": 1932460032, "zv300": 1932460032 },
     "ms": { "zv902": 6, "zv300": 6 },
     "out": { "zv902": 1933197312, "zv300": 1933197312 },
     "mpu_rasr": { "zv902": 319522601, "zv300": 319522601 }
   },
   "cp": {
-    "$comment": "Where the combining hook of the radio's second core goes, per platform (hook/cp_offload.h, hook/cp_hook.c, view/load.c). layout 1 = zv902 Goggles 3: four antennas of 8 bits (hook/cp_mrc4.h), one-word idle patch. layout 2 = zv300 Goggles N3: the same, but the idle loop is 2-byte aligned, so its patch takes two words (addresses from OpenN3Display). Unknown or unused values are 0.",
+    "$comment": "Where the combining hook of the radio's second core goes, per platform (hook/cp_offload.h, hook/cp_hook.c, view/load.c). layout 1 = zv902 Goggles 3: four antennas of 8 bits (hook/cp_mrc4.h), one-word idle patch. layout 2 = zv300 Goggles N3: the same (the idle loop is aligned as on the Goggles 3 since 01.00.1500, one word). Unknown or unused values are 0.",
     "layout": { "zv902": 1, "zv300": 2 },
     "hook_load_global": { "zv902": 1879500032, "zv300": 1879500032 },
     "ctrl_addr": { "zv902": 1629483008, "zv300": 1629483008 },
@@ -98,7 +97,7 @@
     "idle_ours": { "zv902": 3119706218, "zv300": 3119706218 }
   },
   "gain": {
-    "$comment": "Receiver gain. The AP hook writes the radio chips over their SPI buses (RF_BUS(i) = rf_bus + rf_bus_stride*(i>>1): page register, then gain register reg_even/reg_odd with rf_bus_go, poll the done bit, rf_bus_ack), the same on both goggles: two antennas on each of two chips, 0 and 1 on chip rf_chip_first (zv300: the other way round; its antenna 0 followed chip 1's reg_even, 2026-12-19). layout 1 = zv902: the L1 core's words say what its window has (l1c_gain_word + 4i, table pointer l1c_gain_table). layout 2 = zv300: they are not known, so the hook sets and reads back its own (rf_bus_mode: rf_bus_writes or rf_bus_reads, the byte read in rf_bus_value) with table, the 44 steps of the radio's band 4 from the highest gain (from analog-n3; each measured on 01.00.0900, 2026-12-18).",
+    "$comment": "Receiver gain. The AP hook writes the radio chips over their SPI buses (RF_BUS(i) = rf_bus + rf_bus_stride*(i>>1): page register, then gain register reg_even/reg_odd with rf_bus_go, poll the done bit, rf_bus_ack), the same on both goggles: two antennas on each of two chips, 0 and 1 on chip rf_chip_first (zv300: the other way round; its antenna 0 followed chip 1's reg_even, 2026-12-19). layout 1 = zv902: the L1 core's words say what its window has (l1c_gain_word + 4i, table pointer l1c_gain_table). layout 2 = zv300: they are not known, so the hook sets and reads back its own (rf_bus_mode: rf_bus_writes or rf_bus_reads, the byte read in rf_bus_value) with table, the 44 steps of the radio's band 4 from the highest gain (from analog-n3; each measured on 01.00.0900, 2026-12-18, the same table in 01.00.1500).",
     "rf_bus": { "zv902": 1375766528, "zv300": 1375766528 },
     "rf_chip_first": { "zv902": 0, "zv300": 1 },
     "rf_bus_stride": { "zv902": 2048, "zv300": 2048 },
@@ -136,13 +135,13 @@
     "quiet_ms": { "zv902": 20, "zv300": 3 }
   },
   "four": {
-    "$comment": "Goggles N3: DJI's radio listens with all four receivers at 10 MHz and with two at 20 MHz. One call in L1C2 computes that for the receivers: ours takes the number as configured, as search.rx_count does on zv902. Only this call: O4's detector asks the same function, and with four it restarts the radio (seen on zv902). Written by view/load.c before the radio starts. zv902: none (0).",
+    "$comment": "Goggles N3 (01.00.1500): DJI's radio listens with all four receivers at 10 MHz and with two at 20 MHz. One call in L1C2 computes that for the receivers: ours takes the number as configured, as search.rx_count does on zv902. Only this call: O4's detector asks the same function, and with four it restarts the radio (seen on zv902). Written by view/load.c before the radio starts. zv902: none (0).",
     "at": { "zv902": 0, "zv300": 1929574660 },
     "stock": { "zv902": 0, "zv300": 4263507963 },
     "ours": { "zv902": 0, "zv300": 3204466184 }
   },
   "stock_menu": {
-    "$comment": "DJI's UI (libew_gls.so) of the one build each platform is supported with: ro.build.version.incremental, and from __vmt_DuStatusMenuUavSwitchItemMenuDataSource the GOT slots of DuStatusMenuUavSwitchDataSource_OnSetToSetUavType, _onCommit and of __vmt_MxMessageBoxMessageBox (aircraft_switch.c). Each slot is checked against its symbol before anything is written. The fields of DJI's objects that stock_ui.c and aircraft_switch.c use are the same in both builds (every function compared, 2026-12-18).",
+    "$comment": "DJI's UI (libew_gls.so) of the one build each platform is supported with: ro.build.version.incremental, and from __vmt_DuStatusMenuUavSwitchItemMenuDataSource the GOT slots of DuStatusMenuUavSwitchDataSource_OnSetToSetUavType, _onCommit and of __vmt_MxMessageBoxMessageBox (aircraft_switch.c). Each slot is checked against its symbol before anything is written. The fields of DJI's objects that stock_ui.c and aircraft_switch.c use are the same in both builds (every function compared, 2026-12-18 and, for 01.00.1500, 2026-12-29). rec_literal: which of the instruction's literals hold the recorder's object (stock_ui.c).",
     "build": { "zv902": "38460", "zv300": "41539" },
     "set_got": { "zv902": 179072, "zv300": 400176 },
     "commit_got": { "zv902": 179112, "zv300": 400216 },
@@ -151,9 +150,10 @@
     "rec_literal": { "zv902": 1504, "zv300": 1528 }
   },
   "caps": {
-    "$comment": "Hardware features the port has for a platform: 1 = yes, 0 = not yet (compiled out or ignored). zv902 (Goggles 3 fw 01.00.1600) has all of them; zv300 (Goggles N3 fw 01.00.0900): cp = the second core combines the antennas, headband = two more antennas in the headband behind switches (the N3 has none: its pins are left alone and the HUD does not draw them).",
+    "$comment": "Hardware features the port has for a platform: 1 = yes, 0 = not yet (compiled out or ignored). zv902 (Goggles 3 fw 01.00.1600) has all of them; zv300 (Goggles N3 fw 01.00.1500): cp = the second core combines the antennas, headband = two more antennas in the headband behind switches (the N3 has none: its pins are left alone and the HUD does not draw them), proximity = a sensor that says whether the goggles are worn (the N3 has none, and DJI's getter then says worn for good).",
     "cp": { "zv902": 1, "zv300": 1 },
-    "headband": { "zv902": 1, "zv300": 0 }
+    "headband": { "zv902": 1, "zv300": 0 },
+    "proximity": { "zv902": 1, "zv300": 0 }
   },
   "record": {
     "$comment": "DJI's recordings (record.c, movtime.c): DJI_nnnn.MOV in DCIM's folders on the SD card, as DJI's media service names them. After a recording of ours stops, its files get frame times that add up to the time it took: they are looked for until settle_ms after the stop, and one of fewer than min_frames frames, or whose frames do not last the time between the presses for a whole number of fields, is left as it is: at most slack_ms less (the delay of the start and the stop: 0.1 to 0.3 s on zv902, up to 1.2 s on zv300, whose recorder mostly waits a second for the next key frame; measured 2026-12-23) and early_ms more, both plus drift_ppm of the time (single frames get lost all along: up to 0.17 % on zv300, measured 2026-12-19). min_frames of one field last longer than both together, so that one number at most fits.",
@@ -220,21 +220,21 @@
   },
 
   "power": {
-    "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00, interface mode 1, so the call returns at once); a second handle with that host id would take its callbacks from libapp_util. 0: not known, and power save does nothing. off_level: the power key's level; 5, the low-battery path, left the power key dead. buzzer_*: libapp_util's BuzzerManager on 01.00.1600 (BuzzerManager::playBack): its policy pointer at buzzer_policy, a SoundWithBuzzerPolicy whose gs_buzzer context is at buzzer_context; its mute byte (set in a charger boot) at buzzer_mute. 0: not known, and the note goes through BuzzerManager::playBack.",
+    "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows; 1.6, 2.4, 3.2 and 3.733 GHz on the Goggles N3, 3.733 GHz by DJI. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00, interface mode 1, so the call returns at once); a second handle with that host id would take its callbacks from libapp_util. 0: not known, and power save does nothing. off_level: the power key's level; 5, the low-battery path, left the power key dead. buzzer_*: libapp_util's BuzzerManager on the Goggles 3's 01.00.1600 and the N3's 01.00.1500 (BuzzerManager::playBack): its policy pointer at buzzer_policy, a SoundWithBuzzerPolicy whose gs_buzzer context is at buzzer_context; its mute byte (set in a charger boot) at buzzer_mute. 0: not known, and the note goes through BuzzerManager::playBack.",
     "request_file": "power-want",
     "nohold_file": "/dev/analog-power-nohold",
     "ddr_devfreq": "/sys/class/devfreq/scmi_dev.3",
-    "ddr_hz": { "zv902": 2000000000, "zv300": 0 },
+    "ddr_hz": { "zv902": 2000000000, "zv300": 2400000000 },
     "ddr_saved": "ddrfreq.saved",
     "off_level": 6,
-    "sysmode_client": { "zv902": 7168, "zv300": 0 },
-    "buzzer_policy": { "zv902": 480, "zv300": 0 },
-    "buzzer_mute": { "zv902": 409, "zv300": 0 },
+    "sysmode_client": { "zv902": 7168, "zv300": 7168 },
+    "buzzer_policy": { "zv902": 480, "zv300": 480 },
+    "buzzer_mute": { "zv902": 409, "zv300": 409 },
     "buzzer_context": 8
   },
 
   "paths": {
-    "$comment": "Where the analog service binary is installed (entry.c g_view). zv902: relative to the mod's files dir in the versioned layout. zv300 (flat enforcing backend): the flat /vendor file, because dji_services cannot execute files under /data.",
+    "$comment": "Where the analog service binary is installed (entry.c g_view). zv902: relative to the mod's files dir in the versioned layout. zv300 (flat backend): the flat /vendor file.",
     "view_bin": { "zv902": "bin/analog_view", "zv300": "/vendor/tg_analog_analog_view" }
   },
 

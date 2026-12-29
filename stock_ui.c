@@ -1,5 +1,5 @@
 /*
- * stock_ui — DJI's UI while the radio is analog (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.0900).
+ * stock_ui — DJI's UI while the radio is analog (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.1500).
  *
  * The UI only knows O4. Without it, it says that it connects and that this
  * failed, shows an aircraft battery of 0.0V and an empty link, and keeps the
