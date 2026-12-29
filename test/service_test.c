@@ -70,9 +70,9 @@ static void file(const char *name, const char *text) { char p[128]; snprintf(p, 
 static int has(const char *name, const char *text) { char p[128], b[512]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && strstr(b, text) != NULL; }
 static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); unlink(p); }
 
-/* How often a child put the panel's mode back: where only DJI's modes can be had, and nowhere else */
+/* How often a child put the panel's mode back: where its number is known, and nowhere else */
 static char g_panel[80];
-static int modes(int n) { struct stat st; return TG_PANEL_FIXED ? stat(g_panel, &st) == 0 && st.st_size == n : access(g_panel, F_OK) != 0; }
+static int modes(int n) { struct stat st; return TG_PANEL_OWN_MODE ? stat(g_panel, &st) == 0 && st.st_size == n : access(g_panel, F_OK) != 0; }
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
