@@ -130,24 +130,6 @@ EXPORT void DuStatusMenuStatusMenuDataSource_onUavType(void *self, void *sender)
     t_title = 0;
 }
 
-#if TG_TUNE_LAYOUT == 2      /* the Goggles N3's UI takes the name when it makes the menu */
-EXPORT void DuStatusMenuStatusMenuDataSource_Init(void *self, void *arg)
-{
-    REAL(void, DuStatusMenuStatusMenuDataSource_Init, void *, void *);
-    t_title = stock_ui_analog();
-    if (real) real(self, arg);
-    t_title = 0;
-}
-
-EXPORT void DuStatusMenuStatusMenuDataSource__Init(void *self, void *link, void *arg)
-{
-    REAL(void, DuStatusMenuStatusMenuDataSource__Init, void *, void *, void *);
-    t_title = stock_ui_analog();
-    if (real) real(self, link, arg);
-    t_title = 0;
-}
-#endif
-
 EXPORT void *DuUAVUAV__GetName(void *self)
 {
     REAL(void *, DuUAVUAV__GetName, void *);
@@ -367,12 +349,11 @@ static bg_view g_batt;          /* the goggles' battery */
 
 /* What the UI shows when only the goggles record: the REC sign with the time, in place of the cards.
  * Which time is chosen by a name, one of the UI's string literals. */
-#define REC_OF_GOGGLES 0x5e0            /* after __vmt_DuOSDRecStateGroup */
 static void show_rec(void *indicators, int rec)
 {
     if (!indicators || rec == g_rec || !U.rec_flicker) return;
     g_rec = rec;
-    if (rec) U.rec_flicker(indicators, U.load_str((char *)U.rec_literals + REC_OF_GOGGLES), 0);
+    if (rec) U.rec_flicker(indicators, U.load_str((char *)U.rec_literals + TG_STOCK_MENU_REC_LITERAL), 0);
     else DuOSDRecordIndicators_hideBothRec(indicators);
 }
 

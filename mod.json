@@ -43,7 +43,7 @@
   },
   "platforms": {
     "zv902": "1.0.1600",
-    "zv300": "1.0.900"
+    "zv300": "1.0.1500"
   },
   "default": false,
   "maturity": "stable",
