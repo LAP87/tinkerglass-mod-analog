@@ -236,6 +236,17 @@ typedef struct {
     uint32_t comb_line[2];
     int      comb_valid[2];
     int      pal_prev_valid;
+    /* Cross-colour gate (NTSC; xc_gate() in fm_cvbs_demod.c). Off unless the caller sets xc_on after fm_cvbs_init()
+     * (view.c: the setting cross_colour); fm_cvbs_init() zeroes it, so it is set after init. */
+    int      xc_on;
+    int      xc_med;                            /* the last field's median tip_noise */
+    int16_t  xc_hist[2][2][CVBS_CHROMA_MAX];    /* R and B offsets of the last even and odd line, before the line average */
+    uint32_t xc_line[2];
+    int      xc_valid[2];
+    int16_t  xc_kprev[CVBS_CHROMA_MAX];         /* the previous line's gate, Q15 */
+    uint32_t xc_kline;
+    int      xc_kvalid;
+
 
     /* ---- Block front end ---- */
     int16_t  vbuf[CVBS_VBUF_N]; /* discriminator output (Q13 rad/sample), contiguous from the current line start */

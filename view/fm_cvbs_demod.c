@@ -629,6 +629,7 @@ static void weak_field(fm_cvbs_demod_t *d)
     int b = 0;
     while (b < 63 && (c += d->wk_hist[b]) <= d->wk_n / 2u) b++;
     const int med = 4 * b + 2;
+    d->xc_med = med;
     memset(d->wk_hist, 0, sizeof d->wk_hist);
     d->wk_n = 0;
     const int on = d->wk ? med >= WEAK_ON * 3 / 4 : med >= WEAK_ON;
@@ -1615,6 +1616,87 @@ static void mark_clicks(fm_cvbs_demod_t *d, int y, int si, const int16_t *act, i
     }
 }
 
+/* ====================================================================================
+ * Cross-colour gate (NTSC only, off unless d->xc_on).
+ * The chroma band-pass is wide, and the only thing that takes a luma edge out of it is the mean with the line
+ * before (chroma_line's delay line): an upright edge changes sign from line to line and cancels, a slanted one
+ * does not, and is drawn as a rainbow fringe. Two lines apart the subcarrier has the same phase, so there the raw
+ * colour is alike for a flat colour, an upright edge and anything else that repeats down the lines, and differs
+ * where the line mean fails. Where it does, and luma has a step along the line (a horizontal colour boundary has
+ * none), the colour is cross-faded to its own low-pass along the line. Nothing changes where the gate is zero.
+ * Scalar; every step is a NEON op of the same name.
+ * ==================================================================================== */
+#define XC_TV_MIN   (12 * 64)   /* Q6: a change of colour between lines n and n-2 below this is never cross-colour */
+#define XC_TV_NOISE 192         /* ... nor below 3 codes per unit of the field's median tip noise and of ACC gain */
+#define XC_TV_SH    4           /* full strength 32 codes above */
+#define XC_TH_MIN   (10 * 64)   /* Q6: luma step along the line (means of 4 samples, 12 apart) */
+#define XC_TH_NOISE 64          /* ... plus a code per unit of tip noise */
+#define XC_TH_SH    5           /* full strength 16 codes above */
+#define XC_LP_N     4           /* the low-pass: weak_box's triangle, 2n - 1 = 7 chroma samples wide */
+static void xc_gate(fm_cvbs_demod_t *d, int cn, const int16_t *yb, int yn, const px_cfg_t *pc, float gain_rel,
+                    int16_t *dr, int16_t *dg, int16_t *db)
+{
+    const int p = (int)(d->line_ctr & 1u);
+    int16_t *hr = d->xc_hist[p][0], *hb = d->xc_hist[p][1];
+    const int16_t *cr = d->pal_prev[0], *cb = d->pal_prev[2];   /* this line's, as chroma_line left them */
+    const int have = d->xc_valid[p] && d->xc_line[p] == d->line_ctr - 2u;
+    const int kp_ok = d->xc_kvalid && d->xc_kline == d->line_ctr - 1u;
+    const float tvf = (float)XC_TV_NOISE * (float)d->xc_med * gain_rel;
+    int16_t kq[CVBS_CHROMA_MAX];
+    if (have && !d->wk && tvf < 16000.0f) {
+        int16_t dv[CVBS_CHROMA_MAX + 2], q[CVBS_CHROMA_MAX + 4];
+        const int nb = yn / 4 < cn + 2 ? yn / 4 : cn + 2;
+        for (int j = 0; j < nb; j++) {
+            const int32_t m = rhadd16(hadd16(yb[4 * j], yb[4 * j + 1]), hadd16(yb[4 * j + 2], yb[4 * j + 3]));
+            q[j] = (int16_t)q15mul(qshl16(qsub16(m, pc->blank), pc->sy), pc->my);
+        }
+        for (int k = 0; k < cn; k++) {
+            const int32_t a = qsub16(cr[k], hr[k]), b = qsub16(cb[k], hb[k]);
+            dv[k + 1] = (int16_t)qadd16(a < 0 ? -a : a, (b < 0 ? -b : b) >> 1);
+        }
+        dv[0] = dv[1];
+        dv[cn + 1] = dv[cn];
+        const int32_t tv0 = tvf > (float)XC_TV_MIN ? (int32_t)tvf : XC_TV_MIN, th0 = XC_TH_MIN + XC_TH_NOISE * d->xc_med;
+        for (int k = 0; k < cn; k++) {
+            int32_t m = dv[k + 1];
+            if (dv[k] > m) m = dv[k];
+            if (dv[k + 2] > m) m = dv[k + 2];
+            const int j0 = k < 2 ? 0 : k - 2 > nb - 1 ? nb - 1 : k - 2, j1 = k + 1 > nb - 1 ? nb - 1 : k + 1;
+            int32_t gh = qsub16(q[j1], q[j0]);
+            gh = gh < 0 ? -gh : gh;
+            int32_t a = qshl16(qsub16(m, tv0), XC_TV_SH), b = qshl16(qsub16(gh, th0), XC_TH_SH);
+            a = a < 0 ? 0 : a;
+            b = b < 0 ? 0 : b;
+            kq[k] = (int16_t)q15mul(a, b);
+        }
+    } else {
+        memset(kq, 0, (size_t)cn * sizeof *kq);
+    }
+    /* The line mean brought the line before's edge into this line too: the stronger of the two gates */
+    int16_t g[CVBS_CHROMA_MAX];
+    int any = 0;
+    for (int k = 0; k < cn; k++) {
+        g[k] = kp_ok && d->xc_kprev[k] > kq[k] ? d->xc_kprev[k] : kq[k];
+        any |= g[k];
+    }
+    if (any) {
+        int16_t *pl[3] = { dr, dg, db };
+        for (int c = 0; c < 3; c++) {
+            int16_t lp[CVBS_CHROMA_MAX + 8];
+            memcpy(lp, pl[c], (size_t)cn * sizeof *lp);
+            weak_box(lp, cn, XC_LP_N);
+            for (int k = 0; k < cn; k++) pl[c][k] = (int16_t)qadd16(pl[c][k], q15mul(qsub16(lp[k], pl[c][k]), g[k]));
+        }
+    }
+    memcpy(d->xc_kprev, kq, (size_t)cn * sizeof *kq);
+    d->xc_kline = d->line_ctr;
+    d->xc_kvalid = 1;
+    memcpy(hr, cr, (size_t)cn * sizeof *hr);
+    memcpy(hb, cb, (size_t)cn * sizeof *hb);
+    d->xc_line[p] = d->line_ctr;
+    d->xc_valid[p] = 1;
+}
+
 static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, float frac)
 {
     const int is_pal = (d->detected_std == CVBS_STD_PAL);
@@ -2013,6 +2095,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     int16_t dr[CVBS_CHROMA_MAX], dg[CVBS_CHROMA_MAX], db[CVBS_CHROMA_MAX];
     chroma_line(act - d->c_dec, &cc, dr, dg, db);
     if (d->wk) weak_chroma(d, cn, d->line_colour[y] != 0, dr, dg, db);
+    if (d->xc_on && !is_pal) xc_gate(d, cn, yb, yn, &pc, 0.5f * chroma_scale * video_span, dr, dg, db);
     for (int i = cn; i < cn + 8; i++) dr[i] = dg[i] = db[i] = 0;
     d->pal_prev_line  = d->line_ctr;
     d->pal_prev_valid = 1;

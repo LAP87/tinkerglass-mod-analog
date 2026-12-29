@@ -237,6 +237,13 @@
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
     },
+    "cross_colour": {
+      "type": "bool",
+      "label": "Cross-colour filter",
+      "default": false,
+      "live": true,
+      "help": "NTSC: where the line comb leaves a rainbow fringe on slanted luma edges (fine detail, fences, blinds), the colour there is softened to its own low-pass. Fine still colour and PAL are unchanged. Applies at once."
+    },
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",
