@@ -24,10 +24,11 @@ int  screen_timing(int *h, int *v);
 /* A new one takes effect while the panel stands still: stop, then start. The first vertical sync that screen_vsync()
  * sees comes one refresh of the timing before and about SCREEN_START us after the call to start, or SCREEN_START_NEW if the
  * new one differs (measured with the picture running). With the radio running too, 28 of 62 came SCREEN_START_FAST us after
- * it instead, to 0.2 ms, and the others up to 2.5 ms later than that; which of the two comes next cannot be told. */
-#define SCREEN_START      7870
-#define SCREEN_START_NEW  8670
-#define SCREEN_START_FAST 100
+ * it instead, to 0.2 ms, and the others up to 2.5 ms later than that; which of the two comes next cannot be told.
+ * Goggles N3: 11 of 61 fast, the others 7.0 to 8.0 ms, and a slow one after 7 of 8 fast ones: fast is never expected there (0). */
+#define SCREEN_START      TG_PANEL_START_US
+#define SCREEN_START_NEW  TG_PANEL_START_NEW_US
+#define SCREEN_START_FAST TG_PANEL_START_FAST_US
 int  screen_stop(int h, int v);
 int  screen_start(void);
 void screen_close(void);

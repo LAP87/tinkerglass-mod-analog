@@ -116,7 +116,7 @@ static void pace_now(void) {
         ok = ok && n == SYNCS;
         if (ok) missed = pace_missed(at, T, t, n);
         if (!tries) first = missed;
-        fast = pace_same(after + missed, SCREEN_START_FAST, T);         /* the next one is rather of the same kind */
+        fast = SCREEN_START_FAST && pace_same(after + missed, SCREEN_START_FAST, T);         /* the next one is rather of the same kind */
         pthread_mutex_lock(&G.mu); quit = G.quit; pthread_mutex_unlock(&G.mu);     /* on the way out no more tries: the service waits 0.9 s */
     } while (++tries < STARTS && ok && !quit && pace_again(missed, tries, lock));
     pthread_mutex_lock(&G.mu);

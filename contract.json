@@ -194,13 +194,16 @@
     "up_ms": 60000
   },
   "panel": {
-    "$comment": "The panel's timing as DJI's display driver takes it (view/screen.c, view/pace.h). words: kHz; pixels shown, sync from, sync to, all, skew; the same of the rows; flags. h and v: ours for NTSC, with blanking. blank: rows from the vertical sync to the first one shown. v_min, v_max, h_min: what is tried for the camera's rate. h_blank: pixels from the horizontal sync to the first one shown, kept in every timing of ours (zv300: as in DJI's 60 and 50 Hz modes); 0: the sync stays where words has it. zv902: an OLED of 100 Hz. zv300: an LCD of 60 Hz, 1920x1125 rows at 148.5 MHz; own timings of 59.94 and 50 Hz set and measured on 01.00.1500 (2026-12-29). own_mode: DJI's mode the panel is put back to, where its number is known; 0: the panel's default.",
+    "$comment": "The panel's timing as DJI's display driver takes it (view/screen.c, view/pace.h). words: kHz; pixels shown, sync from, sync to, all, skew; the same of the rows; flags. h and v: ours for NTSC, with blanking. blank: rows from the vertical sync to the first one shown. v_min, v_max, h_min: what is tried for the camera's rate. h_blank: pixels from the horizontal sync to the first one shown, kept in every timing of ours (zv300: as in DJI's 60 and 50 Hz modes); 0: the sync stays where words has it. zv902: an OLED of 100 Hz. zv300: an LCD of 60 Hz, 1920x1125 rows at 148.5 MHz; own timings of 59.94 and 50 Hz set and measured on 01.00.1500 (2026-12-29). start_*: view/screen.h. own_mode: DJI's mode the panel is put back to, where its number is known; 0: the panel's default.",
     "words": { "zv902": [237600, 1920, 2040, 2084, 3465, 0, 1080, 1128, 1130, 1144, 0, 0, 0], "zv300": [148500, 1920, 2110, 2112, 2200, 0, 1080, 1092, 1094, 1125, 0, 0, 0] },
     "khz": { "zv902": 237600, "zv300": 148500 },
     "h": { "zv902": 3465, "zv300": 2200 },
     "v": { "zv902": 1144, "zv300": 1125 },
     "own_mode": { "zv902": 0, "zv300": 2022 },
     "blank": { "zv902": 16, "zv300": 33 },
+    "start_us": { "zv902": 7870, "zv300": 7250 },
+    "start_new_us": { "zv902": 8670, "zv300": 7250 },
+    "start_fast_us": { "zv902": 100, "zv300": 0 },
     "h_min": { "zv902": 0, "zv300": 2100 },
     "h_blank": { "zv902": 0, "zv300": 90 },
     "v_min": { "zv902": 1112, "zv300": 1120 },
