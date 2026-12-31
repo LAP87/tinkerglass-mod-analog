@@ -10,7 +10,9 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 Status: **stable** on the Goggles 3 with firmware 01.00.1600 (build 38460), **new** on the Goggles N3 with firmware
 01.00.1500 (build 41539), see [Goggles N3](#goggles-n3). On anything else the mod changes nothing. Tested with one NTSC
 transmitter, on the bench and in flight. What was validated and what was not is in
-[docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
+[docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md). Goggles 2's Pigeon radio is
+not supported by this build yet; the validated host-assisted G2 implementation and the blockers for an in-goggle mod are
+documented in [G2-PIGEON.md](G2-PIGEON.md).
 
 ## Using it
 
