@@ -2,11 +2,12 @@
 
 The Goggles 2 uses a Pigeon radio with CEVA X1643/XC4500 DSPs, not the
 Sparrow2 radio this mod drives on the Goggles 3 and N3. The validated bench
-image is built from the `10.00.81.84` stock dump (`pigeon_wm169`) and was run
-on a live `10.00.81.98` (Android 39158) unit; the `10.00.81.98` stock-container
-patcher layout is still pending. An in-goggle analog mod for G2 is not part of
-this build yet. This document records the validated host-assisted G2 solution
-and the blockers for packaging it as a standalone Tinkerglass mod.
+image is built from the `10.00.81.84` `pigeon_wm169` layout, which matches the
+unit's own `10.00.81.98` `/vendor/modem_firmware/pigeon_wm169/cp.img`; pass it
+with `--cp-img` together with the unit's normal/info images (the active
+`za530` cp.img layout is still unsupported). An in-goggle analog mod for G2 is
+not part of this build yet. This document records the validated host-assisted
+G2 solution and the blockers for packaging it as a standalone Tinkerglass mod.
 
 The working G2 implementation lives on OpenDJI branch
 `perf/g2-analog-60fps-stable` (`bffb7d0` and earlier commits), with the full
