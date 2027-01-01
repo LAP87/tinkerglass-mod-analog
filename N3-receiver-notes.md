@@ -50,6 +50,23 @@ DJI's firmware receives with two of the four and calibrates only those. The
 other two get noise for their I/Q correction, marked as valid: a mirror image
 as strong as the signal. The hook gives them none at all (2026-12-19).
 
+## The external amplifiers
+
+The search opens its window with one of three gain presets, and only the
+window switches the external amplifiers. With the stock presets they were off
+on all four antennas, in 12 of 12 tunes (01.00.1500, 2027-01-01), while the
+hook's gain counts on them. The presets are now 20 dB while analog is on, as
+the Goggles 3 sets them to its own gain. R6, 20 MHz, on the bench, v0.11.0
+and this in turn, nothing moved:
+
+| Presets | Amplifiers | Signal | Gain | Empty channel |
+| --- | --- | ---: | ---: | ---: |
+| Stock | off | -55, -57, -63 dB | 21, 21, 29 | -101 dB |
+| 20 dB | on | -32, -36 dB | -3, -1 | -92, -93 dB |
+
+The noise rises by 8 to 9 dB with the signal's 20 to 25, so the signal to
+noise ratio is some 12 to 16 dB better.
+
 ## The search and the bandwidth
 
 Since 01.00.1500 the N3's search is the Goggles 3's: a list of two entries,
