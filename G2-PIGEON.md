@@ -94,7 +94,13 @@ USB-mode and permanent-write symbols.
 - **Config and status.** `freq_mhz` and `standard` are read from
   `/data/tinkerglass/data/analog/analog.conf` at daemon start; status and
   commands are under `/tmp/tinkerglass-analog/` (`analog.status`,
-  `analog.cmd`).
+  `analog.cmd`). The bench G2 also sets the runtime-only flag
+  `/data/tinkerglass/run/analog/g2-video0-nostrip`; it switches `g2_display`
+  from strips-8 rolling bands to legacy full-frame VIDEO0 updates, which
+  removed user-visible horizontal rolling lines and wrong-pixel artifacts on
+  the panel while holding ~59.5-60 VIDEO0 frames/s. The strips-8 strict soaks
+  and their offline latency model describe the default strips path, not this
+  legacy full-frame configuration.
 
 ## Bench results (LIVE, 2027-01-01)
 
