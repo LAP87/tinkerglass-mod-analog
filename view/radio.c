@@ -578,11 +578,15 @@ static int chunk(const req_t *q, const req_t *next) {
 #define SEARCH_WORD  0x7302a690u
 #define SEARCH_STOCK 0xe027e146u
 #define GAIN_TABLES  5u
+#define GAIN_AT(i)   (TG_GAIN_PRESETS_AT + 0x13cu * (i))
 static const struct { uint32_t addr, a, b; } GAIN[GAIN_TABLES] = {      /* a: .. .. g0 g1, b: g2 .. .. .. */
-    { 0x71277468u, 0x0aec1900u, 0x06121e2du }, { 0x712775a4u, 0x0aec1900u, 0x06121e2du },
-    { 0x712776e0u, 0x0aec1900u, 0x06121e2du }, { 0x7127781cu, 0x0aec1900u, 0x06121e28u },
-    { 0x71277958u, 0x0aec1900u, 0x06121e2du },
+    { GAIN_AT(0), 0x0aec1900u, 0x06121e2du }, { GAIN_AT(1), 0x0aec1900u, 0x06121e2du },
+    { GAIN_AT(2), 0x0aec1900u, 0x06121e2du }, { GAIN_AT(3), 0x0aec1900u, 0x06121e28u },
+    { GAIN_AT(4), 0x0aec1900u, 0x06121e2du },
 };
+/* Goggles N3: the hook sets the gain in the chips, but the external amplifiers are as the window was opened, and with the
+ * stock three they are off on all four antennas: 20 to 25 dB less signal (01.00.1500, 2027-01-01). This one has them on. */
+#define GAIN_AMPS_ON 20
 /* Next to them, the receiver's calibration for our band, by antenna and for both bandwidths. Two of its bytes
  * switch the DC correction, which takes a signal's mean for an offset, and FM's mean over a short time is anything:
  *   0x01000000  a quick estimate when a window opens; with the other one too, every millisecond. Measured after it:
@@ -599,50 +603,50 @@ typedef struct { req_t q; uint32_t w[2 * GAIN_TABLES + DC_WORDS + 1][2]; } gain_
 
 /* The message that sets a gain (RADIO_GAIN_NONE: the stock three) and lets the search run */
 static void gain_msg(gain_msg_t *m, int db) {
-    const uint32_t g = (uint8_t)(int8_t)db;
+    const uint32_t g = (uint8_t)(int8_t)(TG_GAIN_LAYOUT == 2 ? GAIN_AMPS_ON : db);
     unsigned n = 0;
     for (unsigned i = 0; i < GAIN_TABLES; i++) {
         const int stock = db == RADIO_GAIN_NONE;
         m->w[n][0] = GAIN[i].addr;     m->w[n++][1] = stock ? GAIN[i].a : (GAIN[i].a & 0xffffu) | g << 16 | g << 24;
         m->w[n][0] = GAIN[i].addr + 4; m->w[n++][1] = stock ? GAIN[i].b : (GAIN[i].b & ~0xffu) | g;
     }
+#if TG_GAIN_LAYOUT != 2      /* there the hook holds the search, and load.c has switched the quick correction off */
     for (unsigned i = 0; i < DC_WORDS; i++) {
         const int stock = db == RADIO_GAIN_NONE;
         m->w[n][0] = DC[i]; m->w[n++][1] = stock ? DC_STOCK : DC_TRACK;
     }
     m->w[n][0] = SEARCH_WORD; m->w[n++][1] = SEARCH_STOCK;
+#endif
     m->q = (req_t){ MAGIC, CMD_WRITE, { n, 0, 0, 0 } };
 }
 
 /* Is this the firmware the addresses are for? The gains themselves may be ours, from a run that
  * was killed. */
 static int gain_known(void) {
-#if TG_GAIN_LAYOUT == 2
-    return 1;           /* the hook writes the chip itself, without the L1 core's tables */
-#else
     uint32_t v;
     for (unsigned i = 0; i < GAIN_TABLES; i++) {
         if (read_word(GAIN[i].addr, &v) < 0 || (v & 0xffffu) != (GAIN[i].a & 0xffffu)) return 0;
         if (read_word(GAIN[i].addr + 4, &v) < 0 || (v & ~0xffu) != (GAIN[i].b & ~0xffu)) return 0;
     }
+#if TG_GAIN_LAYOUT != 2
     for (unsigned i = 0; i < DC_WORDS; i++)
         if (read_word(DC[i], &v) < 0 || (v & ~(DC_STOCK | 1u))) return 0;
-    return 1;
 #endif
+    return 1;
 }
 
 static int gain_set_idle(int db) {
-#if TG_GAIN_LAYOUT == 2
-    if (db == RADIO_GAIN_NONE) return 0;        /* the L1 core sets its own at each window it opens */
-    uint32_t st = 1;
-    return command(CMD_N3_GAIN, (uint32_t)db, &st) < 0 || st ? -1 : 0;
-#else
     gain_msg_t m;
     rsp_t r;
     gain_msg(&m, db);
-    if (bulk(R.ep_out, &m, sizeof m, 1000) != (int)sizeof m || bulk(R.ep_in, &r, sizeof r, 3000) != (int)sizeof r) return -1;
-    return r.magic == MAGIC && r.cmd == CMD_WRITE && r.status == m.q.a[0] ? 0 : -1;
+    const int len = (int)(sizeof m.q + m.q.a[0] * sizeof m.w[0]);
+    if (bulk(R.ep_out, &m, (unsigned)len, 1000) != len || bulk(R.ep_in, &r, sizeof r, 3000) != (int)sizeof r) return -1;
+    if (r.magic != MAGIC || r.cmd != CMD_WRITE || r.status != m.q.a[0]) return -1;
+#if TG_GAIN_LAYOUT == 2
+    uint32_t st = 1;
+    if (db != RADIO_GAIN_NONE && (command(CMD_N3_GAIN, (uint32_t)db, &st) < 0 || st)) return -1;
 #endif
+    return 0;
 }
 
 static int write_streaming(gain_msg_t *pm) {
