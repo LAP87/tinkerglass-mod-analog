@@ -96,7 +96,11 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job)
     const float32x4_t eff_gain = gain * uc_mask;
 
     if (sharp) {
-        float32x4_t u = zero, v = zero;
+        const int pal = (d->detected_std == CVBS_STD_PAL) ||
+                        (d->force_std == CVBS_STD_PAL);
+        /* 1. Horizontal half-period comb + raw subcarrier demodulation.
+         * Raw chroma lives in csig (U) / rv (V); the LPF output goes to
+         * ua / va. */
         for (int x = 0; x < CVBS_OUT_W; ++x) {
             float32x4_t c = (sample4(g_nb_s, d->px_idx[x], d->px_frac[x]) - blank) * scale;
             float32x4_t a = (sample4(g_nb_s, d->px_ip[x], d->px_fpf[x]) - blank) * scale;
@@ -105,12 +109,190 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job)
             float32x4_t ru = vfmaq_n_f32(bs * d->lo_sin[x], bc, d->lo_cos[x]);
             float32x4_t rv = vfmaq_n_f32(-bs * d->lo_cos[x], bc, d->lo_sin[x]);
             float32x4_t chroma = eff_gain * (c - y);
-            u = vfmaq_n_f32(0.30f * (chroma * ru), u, 0.70f);
-            v = vfmaq_n_f32(0.30f * (-chroma * (rv * flip)), v, 0.70f);
-            uint32x4_t red   = byte4(vfmaq_n_f32(y, v, 1.140f));
-            uint32x4_t green = byte4(vfmsq_n_f32(vfmsq_n_f32(y, u, 0.395f), v, 0.581f));
-            uint32x4_t blue  = byte4(vfmaq_n_f32(y, u, 2.032f));
-            g_nb_rgba[x] = vdupq_n_u32(0xff000000u) | (red << 16) | (green << 8) | blue;
+            g_nb_yv[x] = y;
+            g_nb_csig[x] = chroma * ru;
+            g_nb_rv[x] = -(chroma * (rv * flip));
+        }
+        /* 2. NTSC line comb: average raw demodulated chroma with the previous
+         * line of the field, cancelling opposite-phase luma cross-colour. */
+        {
+            int consecutive = cnt == 4;
+            for (unsigned k = 1; k < cnt; ++k)
+                if (job->row_y[k] != job->row_y[0] + (int)k ||
+                    job->field_id[k] != job->field_id[0])
+                    consecutive = 0;
+            if (consecutive) {
+                if (!pal) {
+                    const int first_follows =
+                        job->row_y[0] == g_nb_prev_c_row + 1 &&
+                        job->field_id[0] == g_nb_prev_c_field;
+                    float32x4_t mask = vdupq_n_f32(1.0f);
+                    if (!first_follows) mask = vsetq_lane_f32(0.0f, mask, 0);
+                    for (int x = 0; x < CVBS_OUT_W; ++x) {
+                        float32x4_t cu = g_nb_csig[x], cv = g_nb_rv[x];
+                        float32x4_t prev_u = vextq_f32(vdupq_n_f32(g_nb_prev_u[x]), cu, 3);
+                        float32x4_t prev_v = vextq_f32(vdupq_n_f32(g_nb_prev_v[x]), cv, 3);
+                        g_nb_csig[x] = cu + mask * 0.5f * (prev_u - cu);
+                        g_nb_rv[x] = cv + mask * 0.5f * (prev_v - cv);
+                        g_nb_prev_u[x] = vgetq_lane_f32(cu, 3);
+                        g_nb_prev_v[x] = vgetq_lane_f32(cv, 3);
+                    }
+                } else {
+                    for (int x = 0; x < CVBS_OUT_W; ++x) {
+                        g_nb_prev_u[x] = vgetq_lane_f32(g_nb_csig[x], 3);
+                        g_nb_prev_v[x] = vgetq_lane_f32(g_nb_rv[x], 3);
+                    }
+                }
+                g_nb_prev_c_row = job->row_y[3];
+                g_nb_prev_c_field = job->field_id[3];
+            } else {
+                float *ua_f = (float *)g_nb_csig;
+                float *va_f = (float *)g_nb_rv;
+                for (unsigned k = 0; k < cnt; ++k) {
+                    const int follows = (job->row_y[k] == g_nb_prev_c_row + 1 &&
+                                         job->field_id[k] == g_nb_prev_c_field);
+                    for (int x = 0; x < CVBS_OUT_W; ++x) {
+                        float cu = ua_f[x * 4 + k], cv = va_f[x * 4 + k];
+                        if (!pal && follows) {
+                            ua_f[x * 4 + k] = 0.5f * (cu + g_nb_prev_u[x]);
+                            va_f[x * 4 + k] = 0.5f * (cv + g_nb_prev_v[x]);
+                        }
+                        g_nb_prev_u[x] = cu;
+                        g_nb_prev_v[x] = cv;
+                    }
+                    g_nb_prev_c_row = job->row_y[k];
+                    g_nb_prev_c_field = job->field_id[k];
+                }
+            }
+        }
+        /* 3. Horizontal luma-edge cross-colour suppression on raw chroma,
+         * before the low-pass can spread the fringe.  Where horizontally
+         * smoothed luma changes sharply, blend raw chroma toward 5-tap
+         * averaged raw colours 16 pixels either side (neutral across grey
+         * edges, average colour across colour edges).  Replacement samples
+         * that land on another luma edge or have low chroma magnitude are
+         * faded to neutral, so nearby sharp edges do not sample each other's
+         * fringe and textured grey fields stay neutral.  Small coloured
+         * objects keep their own chroma away from their edges. */
+        {
+            const float32x4_t vlo = vdupq_n_f32(0.020f);
+            const float32x4_t vhi = vdupq_n_f32(0.080f);
+            const float32x4_t vinv = vdupq_n_f32(1.0f / 0.060f);
+            const float32x4_t vone = vdupq_n_f32(1.0f);
+            g_nb_ytmp[0] = g_nb_yv[0] * 3.0f + g_nb_yv[1] + g_nb_yv[2];
+            for (int x = 2; x < CVBS_OUT_W - 2; x += 2) {
+                g_nb_ytmp[x] = g_nb_yv[x - 2] + g_nb_yv[x - 1] + g_nb_yv[x] +
+                               g_nb_yv[x + 1] + g_nb_yv[x + 2];
+            }
+            g_nb_ytmp[CVBS_OUT_W - 2] = g_nb_yv[CVBS_OUT_W - 4] + g_nb_yv[CVBS_OUT_W - 3] +
+                                        g_nb_yv[CVBS_OUT_W - 2] + g_nb_yv[CVBS_OUT_W - 1] * 2.0f;
+            for (int x = 0; x < CVBS_OUT_W; x += 2) {
+                const int xl = x >= 8 ? x - 8 : 0;
+                const int xr = x + 8 < CVBS_OUT_W ? x + 8 : CVBS_OUT_W - 2;
+                float32x4_t e = vabsq_f32(g_nb_ytmp[xr] - g_nb_ytmp[xl]) * vdupq_n_f32(0.2f);
+                float32x4_t w = vmaxq_f32(vminq_f32((e - vlo) * vinv, vone), zero);
+                g_nb_ru[x] = w * w * (3.0f - 2.0f * w);
+            }
+            /* 5-tap average of raw chroma every 8 pixels (cancels the ~1.7 px
+             * demodulation ripple).  ytmp is dead after the weights above. */
+            const int navg = CVBS_OUT_W / 8;
+            float32x4_t *avg_u = &g_nb_ytmp[0];
+            float32x4_t *avg_v = &g_nb_ytmp[navg];
+            const float32x4_t inv5 = vdupq_n_f32(0.2f);
+            const float tlo = 0.045f * 0.045f, thi = 0.120f * 0.120f;
+            const float32x4_t vtlo = vdupq_n_f32(tlo);
+            const float32x4_t vtinv = vdupq_n_f32(1.0f / (thi - tlo));
+            for (int i = 0; i < navg; ++i) {
+                const int xc = i * 8;
+                float32x4_t su, sv;
+                if (i == 0) {
+                    su = g_nb_csig[0] * 3.0f + g_nb_csig[1] + g_nb_csig[2];
+                    sv = g_nb_rv[0] * 3.0f + g_nb_rv[1] + g_nb_rv[2];
+                } else {
+                    su = g_nb_csig[xc - 2] + g_nb_csig[xc - 1] + g_nb_csig[xc] +
+                         g_nb_csig[xc + 1] + g_nb_csig[xc + 2];
+                    sv = g_nb_rv[xc - 2] + g_nb_rv[xc - 1] + g_nb_rv[xc] +
+                         g_nb_rv[xc + 1] + g_nb_rv[xc + 2];
+                }
+                su *= inv5;
+                sv *= inv5;
+                /* Fade low-magnitude replacement colours: they are usually
+                 * residual edge texture or a nearby edge's fringe, while
+                 * real saturated objects stay well above the knee. */
+                float32x4_t tm2 = vfmaq_f32(su * su, sv, sv);
+                float32x4_t tc = vmaxq_f32(vminq_f32((tm2 - vtlo) * vtinv, vone), zero);
+                tc = tc * tc * (3.0f - 2.0f * tc);
+                /* Reject a replacement point that itself sits on a luma edge
+                 * (two nearby sharp edges must not sample each other's fringe). */
+                const int xa = (xc >= 2) ? xc - 2 : 0;
+                const int xb = xc + 2;
+                float32x4_t lg = vabsq_f32(g_nb_yv[xb] - g_nb_yv[xa]);
+                float32x4_t cw = vmaxq_f32(vminq_f32((vdupq_n_f32(0.10f) - lg) *
+                                                      vdupq_n_f32(1.0f / 0.06f), vone), zero);
+                tc *= cw * cw * (3.0f - 2.0f * cw);
+                avg_u[i] = su * tc;
+                avg_v[i] = sv * tc;
+            }
+            for (int x = 0; x < CVBS_OUT_W; x += 2) {
+                float32x4_t w = g_nb_ru[x];
+                const int xl = x >= 16 ? x - 16 : 0;
+                const int xr = x + 16 < CVBS_OUT_W ? x + 16 : CVBS_OUT_W - 1;
+                int il = (xl + 4) >> 3, ir = (xr + 4) >> 3;
+                if (il >= navg) il = navg - 1;
+                if (ir >= navg) ir = navg - 1;
+                float32x4_t lu = 0.5f * (avg_u[il] + avg_u[ir]);
+                float32x4_t lv = 0.5f * (avg_v[il] + avg_v[ir]);
+                float32x4_t u0 = g_nb_csig[x], v0 = g_nb_rv[x];
+                float32x4_t u1 = g_nb_csig[x + 1], v1 = g_nb_rv[x + 1];
+                g_nb_csig[x] = u0 + w * (lu - u0);
+                g_nb_rv[x] = v0 + w * (lv - v0);
+                g_nb_csig[x + 1] = u1 + w * (lu - u1);
+                g_nb_rv[x + 1] = v1 + w * (lv - v1);
+            }
+        }
+        /* 4. Zero-phase forward + backward chroma low-pass. */
+        {
+            const float alpha = 0.20f;
+            float32x4_t uf = g_nb_csig[0], vf = g_nb_rv[0];
+            for (int x = 0; x < CVBS_OUT_W; ++x) {
+                uf = vfmaq_n_f32(uf, g_nb_csig[x] - uf, alpha);
+                vf = vfmaq_n_f32(vf, g_nb_rv[x] - vf, alpha);
+                g_nb_ua[x] = uf;
+                g_nb_va[x] = vf;
+            }
+            uf = g_nb_ua[CVBS_OUT_W - 1];
+            vf = g_nb_va[CVBS_OUT_W - 1];
+            for (int x = CVBS_OUT_W - 1; x >= 0; --x) {
+                uf = vfmaq_n_f32(uf, g_nb_ua[x] - uf, alpha);
+                vf = vfmaq_n_f32(vf, g_nb_va[x] - vf, alpha);
+                g_nb_ua[x] = uf;
+                g_nb_va[x] = vf;
+            }
+        }
+        /* 5. Chroma coring and RGB output. */
+        {
+            const float lo2 = 0.025f * 0.025f, hi2 = 0.140f * 0.140f;
+            const float cinv = 1.0f / (hi2 - lo2);
+            const float32x4_t vlo2 = vdupq_n_f32(lo2), vcinv = vdupq_n_f32(cinv);
+            const float32x4_t vone = vdupq_n_f32(1.0f);
+            for (int x = 0; x < CVBS_OUT_W; x += 2) {
+                float32x4_t u0 = g_nb_ua[x], v0 = g_nb_va[x];
+                float32x4_t u1 = g_nb_ua[x + 1], v1 = g_nb_va[x + 1];
+                float32x4_t m0 = vfmaq_f32(u0 * u0, v0, v0);
+                float32x4_t m1 = vfmaq_f32(u1 * u1, v1, v1);
+                float32x4_t sc = vmaxq_f32(vminq_f32((vmaxq_f32(m0, m1) - vlo2) * vcinv, vone), zero);
+                sc = sc * sc * (3.0f - 2.0f * sc);
+                u0 *= sc; v0 *= sc; u1 *= sc; v1 *= sc;
+                float32x4_t y0 = g_nb_yv[x], y1 = g_nb_yv[x + 1];
+                uint32x4_t red   = byte4(vfmaq_n_f32(y0, v0, 1.140f));
+                uint32x4_t green = byte4(vfmsq_n_f32(vfmsq_n_f32(y0, u0, 0.395f), v0, 0.581f));
+                uint32x4_t blue  = byte4(vfmaq_n_f32(y0, u0, 2.032f));
+                g_nb_rgba[x] = vdupq_n_u32(0xff000000u) | (red << 16) | (green << 8) | blue;
+                red   = byte4(vfmaq_n_f32(y1, v1, 1.140f));
+                green = byte4(vfmsq_n_f32(vfmsq_n_f32(y1, u1, 0.395f), v1, 0.581f));
+                blue  = byte4(vfmaq_n_f32(y1, u1, 2.032f));
+                g_nb_rgba[x + 1] = vdupq_n_u32(0xff000000u) | (red << 16) | (green << 8) | blue;
+            }
         }
         for (int x = 0; x < CVBS_OUT_W; x += 4) {
             uint32x4x4_t out = vld4q_u32((const uint32_t *)(g_nb_rgba + x));

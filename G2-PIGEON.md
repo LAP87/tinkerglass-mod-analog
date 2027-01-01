@@ -132,6 +132,19 @@ above.
   601,753 ms, `anomalies=0`, `disp_frames=0`, `strip_missing=0`,
   `strip_incomplete=0`, sender `ovr_sum=0`, `bk_max=16`, `zw_sum=0`,
   `gap_ms=0`, `wake_err=0`; earlier image SHA-256 `f9798bd4…`.
+- **Sharp chroma filtering (LIVE, 2027-01-01).** The `--pq sharp` pixel path
+  (`view/g2/cvbs_neon.h`) now applies an NTSC line comb, luma-edge cross-colour
+  suppression on the raw chroma before the zero-phase chroma low-pass (with
+  edge-rejected replacement samples and low-level target fade), and chroma
+  coring. On the bench unit at 5658 MHz NTSC this removed the dark-gray chroma
+  speckle and grey-edge colour fringe seen in the RedMagic phone recording of
+  the G2 and absent in the Eachine reference recording: a 5 s live framebuffer
+  capture (39 frames) measured dark-patch 8-bit U/V std 0.054/0.000, boundary
+  chroma 0 median / 1.0 code worst, and preserved saturated colour bars and
+  moving colour boxes (5.25% of the grey-field chroma area >20 codes),
+  while the daemon held `fps=60` (raw log 60-61 fields/s) and `locked=1
+  color=1`.
+
 - **Latency boundary.** The in-place strip path's measured software
   ready-to-push latency is sub-millisecond; the offline strips-8 model gives
   mean 15.09 / p95 21.83 / worst 24.49 ms at the measured 9.992 ms panel, but
