@@ -917,7 +917,12 @@ static void temporal_row_apply(fm_cvbs_demod_t *d, uint32_t *row,
     uint32_t *prev = d->tf_prev +
         (parity * CVBS_OUT_H_MAX + y) * CVBS_OUT_W;
     if (!d->tf_valid[parity][y] || !d->tf_on || d->row_blank[y]) {
-        for (int x = 0; x < CVBS_OUT_W; x++) prev[x] = row[x];
+        for (int x = 0; x < CVBS_OUT_W; x += 4) {
+            prev[x] = row[x];
+            prev[x + 1] = row[x + 1];
+            prev[x + 2] = row[x + 2];
+            prev[x + 3] = row[x + 3];
+        }
         d->tf_valid[parity][y] = 1;
         d->tf_held[parity][y] = 0;
         return;
@@ -1352,7 +1357,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
             float mid = 0.5f * (sync_avg + blank_avg);
             d->sync_thr_locked = (d->sync_thr_locked == 0.0f) ? mid : (0.75f * d->sync_thr_locked + 0.25f * mid);
         }
-    } else if (pq_on && line_sync_h >= glob_span * 0.45f && line_sync_h <= glob_span) {
+    } else if (line_sync_h >= glob_span * 0.45f && line_sync_h <= glob_span) {
         /* Dark-scene guard: when scene has little white, keep sync-derived span valid. */
         video_span = 2.0f * line_sync_h + (line_sync_h - glob_span * 0.45f);
     }
@@ -1381,7 +1386,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
     /* Steady field-median black & span reference for pixel luminance. */
     float use_blank = blank_avg;
     float use_inv_span = inv_video_span;
-    if (pq_on && !d->line_unplaced && d->line_has_raw) {
+    if (!d->line_unplaced && d->line_has_raw) {
         pq_collect_sb(d, blank_avg, video_span);
         if (d->sb_spn_held >= 0.04f) {
             use_blank = d->sb_blk_held;
@@ -1435,7 +1440,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                                     : (0.9f * d->est_snr_db + 0.1f * snr_db);
             }
 
-            if (pq_on) {
+            if (pq_on || d->pq_mode == CVBS_PQ_SHARP) {
                 /* 2nd-order burst flywheel in free-running subcarrier frame (supports
                  * real continuous-subcarrier cameras) with line-frame coherence fallback
                  * (for H-sync-reset generators/OSD chips). */
@@ -3697,6 +3702,9 @@ void fm_cvbs_blit_fb_640x360_rows(const uint32_t *fb, int src_h, int pq_mode,
              * (sum + 64) >> 7 and clamp to 255 while narrowing. */
             uint8x8_t a = vqrshrn_n_u16(vqsubq_u16(lo, bias), 7);
             uint8x16_t packed = vqrshrn_high_n_u16(a, vqsubq_u16(hi, bias), 7);
+            /* Clamp vertical cubic to the two centre rows: removes the
+             * negative outer-tap overshoot/undershoot at horizontal edges. */
+            packed = vminq_u8(vmaxq_u8(packed, vminq_u8(b1, b2)), vmaxq_u8(b1, b2));
             vst1q_u32(dst + x, vorrq_u32(vreinterpretq_u32_u8(packed),
                                          vdupq_n_u32(0xff000000u)));
         }
@@ -3732,7 +3740,9 @@ void fm_cvbs_blit_fb_640x360_rows(const uint32_t *fb, int src_h, int pq_mode,
             uint16x8_t lo = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(a0)), vmovn_u32(vreinterpretq_u32_s32(a1)));
             uint16x8_t hi = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(a2)), vmovn_u32(vreinterpretq_u32_s32(a3)));
             uint32x4_t packed = vreinterpretq_u32_u8(vcombine_u8(vmovn_u16(lo), vmovn_u16(hi)));
-            vst1q_u32(dst + x, vorrq_u32(packed, vdupq_n_u32(0xff000000u)));
+            uint8x16_t bp = vreinterpretq_u8_u32(packed);
+            bp = vminq_u8(vmaxq_u8(bp, vminq_u8(b1, b2)), vmaxq_u8(b1, b2));
+            vst1q_u32(dst + x, vorrq_u32(vreinterpretq_u32_u8(bp), vdupq_n_u32(0xff000000u)));
         }
 #endif
 #endif
@@ -3744,9 +3754,15 @@ void fm_cvbs_blit_fb_640x360_rows(const uint32_t *fb, int src_h, int pq_mode,
                      w2 * (int)((p2 >>  8) & 0xff) + w3 * (int)((p3 >>  8) & 0xff) + 64) >> 7;
             int b = (w0 * (int)( p0        & 0xff) + w1 * (int)( p1        & 0xff) +
                      w2 * (int)( p2        & 0xff) + w3 * (int)( p3        & 0xff) + 64) >> 7;
-            if (r < 0) r = 0; else if (r > 255) r = 255;
-            if (g < 0) g = 0; else if (g > 255) g = 255;
-            if (b < 0) b = 0; else if (b > 255) b = 255;
+            int r1 = (int)((p1 >> 16) & 0xff), r2 = (int)((p2 >> 16) & 0xff);
+            int g1 = (int)((p1 >>  8) & 0xff), g2 = (int)((p2 >>  8) & 0xff);
+            int b1 = (int)( p1        & 0xff), b2 = (int)( p2        & 0xff);
+            int rlo = r1 < r2 ? r1 : r2, rhi = r1 > r2 ? r1 : r2;
+            int glo = g1 < g2 ? g1 : g2, ghi = g1 > g2 ? g1 : g2;
+            int blo = b1 < b2 ? b1 : b2, bhi = b1 > b2 ? b1 : b2;
+            if (r < rlo) r = rlo; else if (r > rhi) r = rhi;
+            if (g < glo) g = glo; else if (g > ghi) g = ghi;
+            if (b < blo) b = blo; else if (b > bhi) b = bhi;
             dst[x] = 0xff000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
         }
     }
