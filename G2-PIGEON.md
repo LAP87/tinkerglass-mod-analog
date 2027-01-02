@@ -80,35 +80,39 @@ USB-mode and permanent-write symbols.
   `--restore` resets them). Pigeon's `nanosleep` granularity is ~10 ms, so the
   sender spins instead of using `idlenap` bursts.
 - **E3T daemon/display.** `analog_g2` runs the route-C VIDEO0 plane directly
-  on CPU3 in SCHED_FIFO 50 (nice -10 fallback, strips-8 in-place changed-band
-  updates with scanline deferral) and spawns `analog_g2_daemon` as a sibling
-  process. Its log uses a lock-free 512-slot ring drained by a low-priority
-  logger thread (`g2v_log_thread`, nice 19) so worker filesystem writes cannot
-  stall the field loop. The daemon pins CPU0 (USB reaper SCHED_FIFO 40,
-  nice 0), CPU2 (demod SCHED_FIFO 60, nice -20) and CPU1 (pixel worker
-  SCHED_FIFO 55, nice -15); it consumes phase-I8 via 32 URBs and a 2 MiB
-  phase ring. It reads the unit's Pigeon USB node (`2ca3:5002`, interface 10)
-  directly and publishes rolling bands. Captures use `g2_canvas_mon` on CPU3
-  SCHED_FIFO 45 with nice -20 fallback (below the display worker, above
-  background tasks) so a monitor is not starved past a strip boundary.
+  on CPU2 in SCHED_FIFO 50 (nice -10 fallback, default strips-8 in-place
+  changed-band updates with scanline deferral) and spawns
+  `analog_g2_daemon` as a sibling process. Its log uses a lock-free 512-slot
+  ring drained by a low-priority logger thread (`g2v_log_thread`, nice 19) so
+  worker filesystem writes cannot stall the field loop. The daemon pins the
+  USB reaper to CPU0 (SCHED_FIFO 40), the demod thread to CPU2 (nice -20,
+  SCHED_FIFO 60), and the two NEON pixel workers to CPU1 and CPU3 (nice -15,
+  SCHED_FIFO 55; width split 360/280 with a 52-pixel halo; worker 1 performs
+  the post-batch temporal copy and rolling-band blit). Both workers always
+  consume every batch slot, so switching between SHARP and AUTO/RESCUE keeps
+  the two-worker queue aligned. It consumes phase-I8 via 32 URBs and a 2 MiB
+  phase ring, reads the unit's Pigeon USB node (`2ca3:5002`, interface 10)
+  directly and publishes rolling bands. The display seeds a clean shadow and
+  consumes the next complete strip field instead of reading the in-place base
+  payload without a sequence lock (the strip writer holds the legacy sequence
+  odd for the whole field); it uses the row-buffered NEON NV12 scaler.
+  Display main and raw demod share CPU2 at RT priorities 50/60.
 - **Config and status.** `freq_mhz` and `standard` are read from
   `/data/tinkerglass/data/analog/analog.conf` at daemon start; status and
   commands are under `/tmp/tinkerglass-analog/` (`analog.status`,
-  `analog.cmd`). The bench G2 also sets the runtime-only flag
-  `/data/tinkerglass/run/analog/g2-video0-nostrip`; it switches `g2_display`
-  from strips-8 rolling bands to legacy full-frame VIDEO0 updates, which
-  removed user-visible horizontal rolling lines and wrong-pixel artifacts on
-  the panel while holding ~59.5-60 VIDEO0 frames/s. The strips-8 strict soaks
-  and their offline latency model describe the default strips path, not this
-  legacy full-frame configuration.
+  `analog.cmd`). The final live configuration uses default strips-8 in-place
+  updates (no `g2-video0-nostrip` flag) and passes `--despiker neighbor`; the
+  runtime flag `/data/tinkerglass/run/analog/g2-video0-nostrip` remains as a
+  fallback selector for legacy full-frame VIDEO0 updates.
 
 ## Bench results (LIVE, 2027-01-01)
 
 The G2 mod was installed and run live on the `10.00.81.98` (Android 39158)
 bench unit with the unit's own patched `za530` volatile image at 5658 MHz,
 `--phase-i8 --strips 8 --freq 5658 --std ntsc --pq sharp --deemph off
---despiker off`, and the continuous spin sender/service-stop configuration
-above.
+--despiker neighbor`, and the continuous spin sender/service-stop configuration
+above. Earlier 2027-01-01 soaks used `--despiker off`; the final sharp
+configuration passes `--despiker neighbor` (wrapper default).
 
 - **Final clean 60 s strict gate PASS** (Tinkerglass analog app/daemon):
   canvas 59.94 fps (3597 frames, `fid_span=3596`, `gaps100=0`), published
@@ -151,6 +155,60 @@ above.
   while the daemon held `fps=60` (raw log 60-61 fields/s) and `locked=1
   color=1`.
 
+- **Final sharp-decoder quality and strip-display pass (LIVE + HOST + REPLAY,
+  2027-01-02).** The final G2 sharp path adds pre-box17 horizontal luma-edge
+  cross-colour suppression, a 17-tap symmetric chroma boxcar, edge-guided
+  chroma reconstruction, a pre-suppression detail-recovery gate with full-band
+  luma restoration in neutral areas, darkness-adaptive luma coring, a 13-tap
+  symmetric equalizer (`1.672873, -0.225362, -0.246532, 0.210170, -0.064841,
+  0.003190, -0.015061`), an upper-luma trim (-1 code over ~162-241 with
+  8-code ramps), a hybrid dark flat-field 17-tap boxcar (cutoff 122/255) with a
+  dark 2-pixel notch clamp, dark-plateau de-ringing relaxation, chroma coring
+  0.176-0.231, centre-sample Catmull-Rom cubic interpolation, and the neighbor
+  despiker.  The colour pass fixes the G3-style burst/ACC gain
+  (`BURST_NOM_AMP 0.2`, factor `2.33`), enables the explicit `--ntsc-setup`
+  gate in sharp (default off for FPV sources), uses hue/luma-preserving
+  Rec.601 gamut compression plus a 1.05x 75%-bar saturation ceiling, and keeps
+  a neutral-skip RGBA path.  Worker passes fuse step-1 cubic/linear comb with
+  the NTSC line comb, cross-colour averaging, the 13-tap equalizer and
+  plateau/RGBA conversion, with single-Newton `vrecpeq` reciprocals and a
+  one-reduction gamut legal/ceiling fast path; the display retains the
+  single-row luma + two-pass UV NEON NV12 scaler and per-row acquire fence.
+  Offline replay on the canonical phase-I8 fixture (`--despiker neighbor`)
+  improves multiburst relative contrast from old v41
+  `1.0/0.60/0.32/0.14/0.043/0.041` to
+  `1.0/0.957/0.913/0.941/0.941/0.499`; staircase RGB is
+  `19.0/64.7/114.0/160.2/207.6/254.9` (errors `+19.2/+14.3/+12.1/+7.2/+3.3/-0.6`);
+  chroma cyan-green 10-90 width is `3.8/4.3` source samples and W75 neutral
+  chroma is 0.  Seam over/under mean is `-2.3/+0.2`, black->W75 edge width is
+  `1.58` src samples, and dark step-1 chroma blotch is `0` (from 66). 75% bar
+  saturation ratios (Y/C/G/M/R/B) are `0.90/1.03/1.05/1.03/0.99/1.04` with
+  red clip fraction `0.0` (red max 210).  A direct N3/G3 decoder reference was
+  built by converting the phase-I8 fixture to N3 phase8 (`0` byte-difference
+  mismatches; unmodified N3 strong path, aligned 1:1): G2 GT ratios
+  `0.962/0.920/0.875/0.902/0.916/0.505` vs N3
+  `0.959/0.905/0.845/0.869/0.852/0.428` (G2 leads at every band, 0.6 MHz 0.962
+  vs 0.959), and is far cleaner on dark/neutral flats (`step1 std 1.75` vs
+  `20.22`; blotch max spread `0` vs `216`), chroma width (`3.5` vs `8.1` src
+  local 5%) and red clipping (`0` vs `5.8%`).  Step 3/4 errors are within
+  0.4 code of N3 (`+7.2/+3.3` vs `+6.8/+2.9`); residual black pedestal is
+  common (blanking-as-black, setup off).  Clean setup-on fixture steps
+  `[0.4,50,101,152,203,254.6]` (<=1 code), bars 0.99-1.00; setup-off clean
+  steps `18.2/65/113/159/207/254.6` and bars 1.03-1.05.  This is a
+  converted-fixture decoder A/B, not a live N3 RF/display capture (N3 live A/B
+  blocked: charger mode, display off); optical glass-to-glass/tearing still
+  requires external measurement.
+  Live E3T measurements with two pixel workers (split 360, halo 52): daemon
+  threads ~22 % USB main, ~89 % worker 0, ~89 % worker 1, ~71 % raw demod;
+  display main ~18 % on CPU2 with in-place strip scaling. The display tracks
+  `fields_done` at 60 fields/s with `fields_incomplete=0`, `fail=0`,
+  `fps=60`, `locked=1`, `rows=240`; over the final 30 s soak daemon
+  `fields`/`published` stayed within one field (raw demod one field ahead of
+  publication, no drops), `good_dropped=0`, `free_wraps=0`,
+  `rejected_vsync=0`. Final canonical
+  `tg dev build --platform=zv900 --only=analog` artifacts: `analog_g2`
+  44,000 B SHA-256 `7962e913...` and `analog_g2_daemon` 209,456 B SHA-256
+  `11349e17...`.
 - **Latency boundary.** The in-place strip path's measured software
   ready-to-push latency is sub-millisecond; the offline strips-8 model gives
   mean 15.09 / p95 21.83 / worst 24.49 ms at the measured 9.992 ms panel, but

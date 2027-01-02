@@ -141,8 +141,11 @@ static inline int odji_canvas_shm_read(volatile const odji_canvas_shm_t *c,
 
         odji_canvas_hdr_t h0 = c->hdr;               /* fields + seq, one snap */
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        for (odji_u32 i = 0; i < ODJI_CANVAS_PIXELS; i++) {
-            dst->pixels[i] = c->pixels[i];
+        {
+            odji_u32 *__restrict d = dst->pixels;
+            const odji_u32 *__restrict sp =
+                (const odji_u32 *)(const void *)&c->pixels[0];
+            for (odji_u32 i = 0; i < ODJI_CANVAS_PIXELS; i++) d[i] = sp[i];
         }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         odji_u32 s1 = __atomic_load_n(&c->hdr.seq, __ATOMIC_ACQUIRE);

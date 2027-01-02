@@ -7,6 +7,9 @@
  */
 
 #include "fm_cvbs_demod.h"
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 /* State of the short sample-deletion repair after fm_cvbs_init().  The G2
  * daemon turns it on at run time; host tests build a second time with 1 so
@@ -234,6 +237,11 @@ static void despiker_reset(fm_cvbs_demod_t *d)
     d->desp_count = 0;
 }
 
+static inline float despike_thr_for(const fm_cvbs_demod_t *d)
+{
+    return (d->pq_mode == CVBS_PQ_SHARP) ? CVBS_DESPIKE_THR_SHARP : CVBS_DESPIKE_THR;
+}
+
 static inline int despike_neighbor_step(fm_cvbs_demod_t *d, float x, float *out)
 {
     if (d->desp_count == 0) {
@@ -254,7 +262,8 @@ static inline int despike_neighbor_step(fm_cvbs_demod_t *d, float x, float *out)
     const float hi = a > c ? a : c;
     const float lo = a < c ? a : c;
     float y = b;
-    if (b > hi + CVBS_DESPIKE_THR || b < lo - CVBS_DESPIKE_THR) {
+    const float thr = despike_thr_for(d);
+    if (b > hi + thr || b < lo - thr) {
         y = 0.5f * (a + c);
         d->pq_line_clicks++;
     }
@@ -301,6 +310,16 @@ static inline int8_t phase_impulse_correct(int8_t prev, int8_t cur, int8_t next)
  * standard.  Called from fm_cvbs_init() and whenever auto-detect flips NTSC/PAL.
  * The per-pixel subcarrier LO table is the expensive part (640 pixels), so it is
  * built here instead of inside the 9.2 Mpx/s scanline loop. */
+/* Catmull-Rom cubic weights for fractional position t in [0,1). */
+static inline void cubic_w4(float t, float w[4])
+{
+    const float t2 = t * t;
+    w[0] = (-0.5f * t + 1.0f) * t2 - 0.5f * t;
+    w[1] = (1.5f * t - 2.5f) * t2 + 1.0f;
+    w[2] = (-1.5f * t + 2.0f) * t2 + 0.5f * t;
+    w[3] = (0.5f * t - 0.5f) * t2;
+}
+
 static void fm_cvbs_apply_std(fm_cvbs_demod_t *d)
 {
     const int   is_pal = (d->detected_std == CVBS_STD_PAL);
@@ -344,6 +363,9 @@ static void fm_cvbs_apply_std(fm_cvbs_demod_t *d)
         const int in_ = (int)fn;
         d->px_in[x] = in_;
         d->px_fnf[x] = fn - (float)in_;
+        cubic_w4(d->px_frac[x], d->px_wc[x]);
+        cubic_w4(d->px_fpf[x], d->px_wa[x]);
+        cubic_w4(d->px_fnf[x], d->px_wb[x]);
         fpos_last = fpos;
     }
     d->px_min_len = (int)fpos_last + d->sc_margin + 2;
@@ -410,7 +432,7 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 
     d->burst_cos    = 1.0f;
     d->burst_sin    = 0.0f;
-    d->chroma_gain  = 2.45f;
+    d->chroma_gain  = 0.466f;   /* 2.33 * BURST_NOM_AMP (20 IRE nominal) */
     d->field_len_hint = 0;
 
     /* Click threshold for D32-R2 mode: 2*pi*7 MHz / fs caps any legitimate
@@ -893,7 +915,7 @@ void fm_cvbs_reset_line(fm_cvbs_demod_t *d)
 #define CK_GAIN_MIN    1.0f
 #define CK_GAIN_MAX    8.0f      /* restores saturation when the chain attenuates burst */
 #define CK_HOLD        4         /* good lines kept as grace after a bad one */
-#define BURST_NOM_AMP  0.143f    /* 40 IRE burst amplitude, normalised */
+#define BURST_NOM_AMP  0.2f      /* 20 IRE peak (40 IRE pp) burst amplitude, normalised to 100 IRE (G3 ACC nominal) */
 
 static void fill_black(uint32_t *dst)
 {
@@ -925,7 +947,25 @@ static void temporal_row_apply(fm_cvbs_demod_t *d, uint32_t *row,
     uint32_t *prev = d->tf_prev +
         (parity * CVBS_OUT_H_MAX + y) * CVBS_OUT_W;
     if (!d->tf_valid[parity][y] || !d->tf_on || d->row_blank[y]) {
-        for (int x = 0; x < CVBS_OUT_W; x++) prev[x] = row[x];
+#if defined(__aarch64__)
+        for (int x = 0; x < CVBS_OUT_W; x += 16) {
+            uint32x4_t a = vld1q_u32(row + x);
+            uint32x4_t b = vld1q_u32(row + x + 4);
+            uint32x4_t c = vld1q_u32(row + x + 8);
+            uint32x4_t e = vld1q_u32(row + x + 12);
+            vst1q_u32(prev + x, a);
+            vst1q_u32(prev + x + 4, b);
+            vst1q_u32(prev + x + 8, c);
+            vst1q_u32(prev + x + 12, e);
+        }
+#else
+        for (int x = 0; x < CVBS_OUT_W; x += 4) {
+            prev[x] = row[x];
+            prev[x + 1] = row[x + 1];
+            prev[x + 2] = row[x + 2];
+            prev[x + 3] = row[x + 3];
+        }
+#endif
         d->tf_valid[parity][y] = 1;
         d->tf_held[parity][y] = 0;
         return;
@@ -1353,14 +1393,16 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
     }
     float video_span = glob_span * 0.7143f;
     if (line_sync_h > glob_span * 0.14f && line_sync_h < glob_span * 0.45f) {
-        /* 40 IRE sync -> 100 IRE white = 2.5 * sync_h */
-        video_span = 0.65f * (line_sync_h * 2.5f) + 0.35f * video_span;
+        /* 40 IRE sync -> 100 IRE white = 2.5 * sync_h.  Prefer this per-line
+         * sync-derived span: the 450 kHz white-envelope peak tracker reads
+         * ~2-4 % low on sustained white, which over-gains mid-tones and grey. */
+        video_span = 0.90f * (line_sync_h * 2.5f) + 0.10f * video_span;
         /* Anchor sync_thr_locked at exact 50% sync-to-blanking midpoint (20 IRE, bright-scene invariant) */
         if (d->hsync_locked) {
             float mid = 0.5f * (sync_avg + blank_avg);
             d->sync_thr_locked = (d->sync_thr_locked == 0.0f) ? mid : (0.75f * d->sync_thr_locked + 0.25f * mid);
         }
-    } else if (pq_on && line_sync_h >= glob_span * 0.45f && line_sync_h <= glob_span) {
+    } else if (line_sync_h >= glob_span * 0.45f && line_sync_h <= glob_span) {
         /* Dark-scene guard: when scene has little white, keep sync-derived span valid. */
         video_span = 2.0f * line_sync_h + (line_sync_h - glob_span * 0.45f);
     }
@@ -1389,14 +1431,14 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
     /* Steady field-median black & span reference for pixel luminance. */
     float use_blank = blank_avg;
     float use_inv_span = inv_video_span;
-    if (pq_on && !d->line_unplaced && d->line_has_raw) {
+    if (!d->line_unplaced && d->line_has_raw) {
         pq_collect_sb(d, blank_avg, video_span);
         if (d->sb_spn_held >= 0.04f) {
             use_blank = d->sb_blk_held;
             use_inv_span = 1.0f / d->sb_spn_held;
         }
     }
-    if (pq_on && d->ntsc_setup && !is_pal) {
+    if (d->ntsc_setup && !is_pal) {
         use_blank += 0.075f / use_inv_span;
         use_inv_span *= (1.0f / 0.925f);
     }
@@ -1443,7 +1485,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                                     : (0.9f * d->est_snr_db + 0.1f * snr_db);
             }
 
-            if (pq_on) {
+            if (pq_on || d->pq_mode == CVBS_PQ_SHARP) {
                 /* 2nd-order burst flywheel in free-running subcarrier frame (supports
                  * real continuous-subcarrier cameras) with line-frame coherence fallback
                  * (for H-sync-reset generators/OSD chips). */
@@ -1730,7 +1772,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                         }
                         d->burst_cos = bc;
                         d->burst_sin = bs;
-                        chroma_gain = 2.45f * BURST_NOM_AMP / (d->bf_amp_ema + 1e-6f);
+                        chroma_gain = 2.33f * BURST_NOM_AMP / (d->bf_amp_ema + 1e-6f);
                         if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                         if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                         d->chroma_gain = chroma_gain;
@@ -1756,7 +1798,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                     }
                     d->burst_cos = bc;
                     d->burst_sin = bs;
-                    chroma_gain = 2.45f * BURST_NOM_AMP * inv_amp;
+                    chroma_gain = 2.33f * BURST_NOM_AMP * inv_amp;
                     if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                     if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                     d->chroma_gain = chroma_gain;
@@ -1801,7 +1843,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                     }
                     d->burst_cos = bc;
                     d->burst_sin = bs;
-                    chroma_gain = 2.45f * BURST_NOM_AMP * inv_amp;
+                    chroma_gain = 2.33f * BURST_NOM_AMP * inv_amp;
                     if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                     if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                     d->chroma_gain = chroma_gain;
@@ -3395,9 +3437,456 @@ static int fm_cvbs_process_phase_i8_impl(fm_cvbs_demod_t *d, const int8_t *phase
          * state and committed only when the whole block is safe. */
         const int impulse = (d->despiker_mode == CVBS_DESPIKER_IMPULSE);
         const uint32_t need = impulse ? 8u : 7u;
+        if (d->despiker_mode == CVBS_DESPIKER_NEIGHBOR && !d->deemph_active &&
+            d->desp_count >= 2 && count - n >= 8u && d->line_len <= 2040 &&
+            d->line_pos + 8 < d->line_limit &&
+            d->sync_int == 0.0f && d->in_sync == 0 && d->sync_run == 0 &&
+            d->edge_defer == 0) {
+            /* Active-state fast path.  Validate all 8 neighbor-despiker
+             * samples with one int16x8 pass, convert the eight selected
+             * phase values to float in one vector multiply, then run the
+             * sequential y/s envelopes.  Same arithmetic and commit
+             * conditions as the generic 8-sample path; falls back on any
+             * event. */
+            const float lpf_a = d->lpf_alpha, sync_a = d->sync_lpf_alpha;
+            const int sgn = (sign > 0.0f) ? 1 : -1;
+            const int tc = (int)(despike_thr_for(d) / scale);
+            float qf0 = d->desp_p0 * (1.0f / scale) * (float)sgn;
+            float qf1 = d->desp_p1 * (1.0f / scale) * (float)sgn;
+            int p0q = (int)(qf0 + (qf0 >= 0.0f ? 0.5f : -0.5f));
+            int p1q = (int)(qf1 + (qf1 >= 0.0f ? 0.5f : -0.5f));
+            int8x8_t bytes = vld1_s8(phase + n);
+            int16x8_t qv = vmovl_s8(bytes);
+            if (sgn < 0) qv = vnegq_s16(qv);
+            int16x8_t centers = vextq_s16(vdupq_n_s16((int16_t)p1q), qv, 7);
+            int16x8_t left = vextq_s16(vdupq_n_s16((int16_t)p0q), centers, 7);
+            int16x8_t right = qv;
+            int16x8_t hi = vmaxq_s16(left, right);
+            int16x8_t lo = vminq_s16(left, right);
+            int16x8_t tc_v = vdupq_n_s16((int16_t)tc);
+            uint16x8_t ok = vandq_u16(
+                vreinterpretq_u16_s16(vcleq_s16(centers, vaddq_s16(hi, tc_v))),
+                vreinterpretq_u16_s16(vcleq_s16(vsubq_s16(lo, tc_v), centers)));
+            int safe = (vminvq_u16(ok) == 0xffffu);
+            if (safe) {
+                int32x4_t c_lo = vmovl_s16(vget_low_s16(centers));
+                int32x4_t c_hi = vmovl_high_s16(centers);
+                float bbv[8] __attribute__((aligned(16)));
+                vst1q_f32(bbv, vmulq_n_f32(vcvtq_f32_s32(c_lo), scale));
+                vst1q_f32(bbv + 4, vmulq_n_f32(vcvtq_f32_s32(c_hi), scale));
+                float y = d->lpf_y, s = d->sync_lpf;
+                float *__restrict lb = &d->line_buf[d->line_len];
+                const uint32_t t0 = d->env_tick;
+                const int jref = (int)((8u - (t0 & 7u)) & 7u);
+                float sv[8];
+#pragma clang loop unroll(full)
+                for (int j = 0; j < 8; ++j) {
+                    float bb = bbv[j];
+                    y += lpf_a * (bb - y);
+                    s += sync_a * (bb - s);
+                    lb[j] = y;
+                    sv[j] = s;
+                }
+                const float sref = sv[jref];
+                float le = d->level_init, sl = d->sync_level, wl = d->white_level;
+                if (le < 128.0f) {
+                    if (le == 0.0f) { sl = sref; wl = sref + 0.2f; }
+                    else {
+                        if (sref < sl) sl = sref;
+                        if (sref > wl) wl = sref;
+                    }
+                    le += 1.0f;
+                } else {
+                    float ds = sref - sl;
+                    if (ds < -0.35f) ds = -0.35f;
+                    if (sref < sl) sl += 0.03f * ds;
+                    else           sl += 0.00003f * ds;
+                    float dw = sref - wl;
+                    if (dw > 0.35f) dw = 0.35f;
+                    if (sref > wl) wl += 0.015f * dw;
+                    else           wl += 0.00002f * dw;
+                }
+                float span = wl - sl;
+                if (span < 0.08f) span = 0.08f;
+                const float low_old = d->sync_thr_cur;
+                const float low_new = (d->hsync_locked && d->sync_thr_locked != 0.0f)
+                                          ? d->sync_thr_locked : (sl + 0.145f * span);
+                float min_all = sv[0], min_pre = sv[0];
+#pragma clang loop unroll(full)
+                for (int j = 1; j < 8; ++j) {
+                    if (sv[j] < min_all) min_all = sv[j];
+                    if (j < jref && sv[j] < min_pre) min_pre = sv[j];
+                }
+                int abort = (min_all < low_new) | (jref > 0 && min_pre < low_old);
+                if (!abort) {
+                    d->line_has_raw = 1;
+                    d->lpf_y = y;
+                    d->sync_lpf = s;
+                    d->desp_p0 = (float)((int)phase[n + 6] * sgn) * scale;
+                    d->desp_p1 = (float)((int)phase[n + 7] * sgn) * scale;
+                    d->level_init = le;
+                    d->sync_level = sl;
+                    d->white_level = wl;
+                    d->sync_thr_cur = low_new;
+                    d->line_len += 8;
+                    d->line_pos += 8;
+                    d->sample_pos += 8;
+                    d->env_tick += 8;
+                    used = n + 8u;
+                    n += 7;
+                    continue;
+                }
+            }
+        }
+        if (d->despiker_mode == CVBS_DESPIKER_NEIGHBOR && !d->deemph_active &&
+            d->desp_count >= 2 && count - n >= 8u && d->line_len <= 2040 &&
+            d->line_pos + 8 < d->line_limit) {
+            /* General 8-sample neighbor fast path: phase-independent envelope
+             * refresh, sync run/decay, and integer despike validation, commit
+             * only when the whole block stays away from edge/vsync events. */
+            float y = d->lpf_y, s = d->sync_lpf;
+            const float lpf_a = d->lpf_alpha, sync_a = d->sync_lpf_alpha;
+            const int sgn = (sign > 0.0f) ? 1 : -1;
+            const float inv_scale = 1.0f / scale;
+            const int tc = (int)(despike_thr_for(d) / scale);
+            const int hsync_locked = d->hsync_locked;
+            const float sync_thr_locked = d->sync_thr_locked;
+            const int resync = d->resync;
+            const int resync_run = d->resync_run_s;
+            const int min_hsync = d->min_hsync_s;
+            const int vsync_s = d->vsync_s;
+            float qf0 = d->desp_p0 * inv_scale * (float)sgn;
+            float qf1 = d->desp_p1 * inv_scale * (float)sgn;
+            int p0q = (int)(qf0 + (qf0 >= 0.0f ? 0.5f : -0.5f));
+            int p1q = (int)(qf1 + (qf1 >= 0.0f ? 0.5f : -0.5f));
+            float *__restrict lb = &d->line_buf[d->line_len];
+            const uint32_t t0 = d->env_tick;
+            const int jref = (int)((8u - (t0 & 7u)) & 7u);
+            float le = d->level_init, sl = d->sync_level, wl = d->white_level;
+            float low = d->sync_thr_cur;
+            float si = d->sync_int;
+            int ins = d->in_sync, srun = d->sync_run, edef = d->edge_defer;
+            int safe = 1, abort = 0;
+            const int active = (si == 0.0f && ins == 0 && srun == 0 && edef == 0);
+#pragma clang loop unroll(full)
+            for (int j = 0; j < 8; ++j) {
+                int qz = (int)phase[n+j] * sgn;
+                int hi = p0q > qz ? p0q : qz;
+                int lo = p0q < qz ? p0q : qz;
+                safe &= (int)(p1q <= hi + tc) & (int)(p1q >= lo - tc);
+                int qb = p1q;
+                p0q = p1q;
+                p1q = qz;
+                float bb = (float)qb * scale;
+                y += lpf_a * (bb - y);
+                s += sync_a * (bb - s);
+                lb[j] = y;
+                if (j == jref) {
+                    if (le < 128.0f) {
+                        if (le == 0.0f) { sl = s; wl = s + 0.2f; }
+                        else {
+                            if (s < sl) sl = s;
+                            if (s > wl) wl = s;
+                        }
+                        le += 1.0f;
+                    } else {
+                        float ds = s - sl;
+                        if (ds < -0.35f) ds = -0.35f;
+                        if (s < sl) sl += 0.03f * ds;
+                        else        sl += 0.00003f * ds;
+                        float dw = s - wl;
+                        if (dw > 0.35f) dw = 0.35f;
+                        if (s > wl) wl += 0.015f * dw;
+                        else        wl += 0.00002f * dw;
+                    }
+                    float span = wl - sl;
+                    if (span < 0.08f) span = 0.08f;
+                    low = (hsync_locked && sync_thr_locked != 0.0f)
+                              ? sync_thr_locked : (sl + 0.145f * span);
+                }
+                if (active) {
+                    if (s < low) { abort = 1; break; }
+                } else if (s < low) {
+                    si += 1.0f;
+                    srun = (int)si;
+                    if (!ins) {
+                        int need_e = (resync || edef) ? resync_run : min_hsync;
+                        if (srun >= need_e) { abort = 1; break; }
+                    }
+                    if (srun == vsync_s) { abort = 1; break; }
+                } else {
+                    si -= 2.0f;
+                    if (si <= 0.0f) { si = 0.0f; ins = 0; srun = 0; edef = 0; }
+                }
+            }
+            if (safe && !abort) {
+                d->line_has_raw = 1;
+                d->lpf_y = y;
+                d->sync_lpf = s;
+                d->desp_p0 = (float)p0q * scale;
+                d->desp_p1 = (float)p1q * scale;
+                d->level_init = le;
+                d->sync_level = sl;
+                d->white_level = wl;
+                d->sync_thr_cur = low;
+                d->sync_int = si;
+                d->in_sync = ins;
+                d->sync_run = srun;
+                d->edge_defer = (uint8_t)edef;
+                d->line_len += 8;
+                d->line_pos += 8;
+                d->sample_pos += 8;
+                d->env_tick += 8;
+                used = n + 8u;
+                n += 7;
+                continue;
+            }
+        }
+        if (d->despiker_mode == CVBS_DESPIKER_NEIGHBOR && !d->deemph_active &&
+            d->desp_count >= 2 && (d->env_tick & 7u) == 1u && count - n >= 7u &&
+            d->line_len <= 2041 && d->line_pos + 7 < d->line_limit &&
+            d->sync_int > 0) {
+            float y = d->lpf_y, s = d->sync_lpf;
+            const float low = d->sync_thr_cur;
+            const int sgn = (sign > 0.0f) ? 1 : -1;
+            const float inv_scale = 1.0f / scale;
+            float qf0 = d->desp_p0 * inv_scale * (float)sgn;
+            float qf1 = d->desp_p1 * inv_scale * (float)sgn;
+            int p0q = (int)(qf0 + (qf0 >= 0.0f ? 0.5f : -0.5f));
+            int p1q = (int)(qf1 + (qf1 >= 0.0f ? 0.5f : -0.5f));
+            const int tc = (int)(despike_thr_for(d) / scale);
+            float *lb = &d->line_buf[d->line_len];
+            int all_low = 1, all_high = 1, safe = 1;
+#pragma clang loop unroll(full)
+            for (int j = 0; j < 7; ++j) {
+                int qz = (int)phase[n+j] * sgn;
+                int hi = p0q > qz ? p0q : qz;
+                int lo = p0q < qz ? p0q : qz;
+                safe &= (int)(p1q <= hi + tc) & (int)(p1q >= lo - tc);
+                int qb = p1q;
+                p0q = p1q;
+                p1q = qz;
+                float bb = (float)qb * scale;
+                y += d->lpf_alpha * (bb - y);
+                s += d->sync_lpf_alpha * (bb - s);
+                lb[j] = y;
+                all_low &= s < low;
+                all_high &= s >= low;
+            }
+            if (safe && all_low && (d->in_sync ||
+                ((float)d->sync_run + 7.0f <
+                 (float)((d->resync || d->edge_defer) ? d->resync_run_s
+                                                      : d->min_hsync_s))) &&
+                d->sync_run + 7 < d->vsync_s) {
+                d->line_has_raw = 1;
+                d->lpf_y = y;
+                d->sync_lpf = s;
+                d->desp_p0 = (float)p0q * scale;
+                d->desp_p1 = (float)p1q * scale;
+                d->sync_int += 7.0f;
+                d->sync_run = (int)d->sync_int;
+                d->line_len += 7;
+                d->line_pos += 7;
+                d->sample_pos += 7;
+                d->env_tick += 7;
+                used = n + 7u;
+                n += 6;
+                continue;
+            }
+            if (safe && all_high) {
+                float si = d->sync_int;
+                int ins = d->in_sync, srun = d->sync_run, edef = d->edge_defer;
+                for (int j = 0; j < 7; ++j) {
+                    si -= 2.0f;
+                    if (si <= 0.0f) { si = 0.0f; ins = 0; srun = 0; edef = 0; }
+                }
+                d->line_has_raw = 1;
+                d->lpf_y = y;
+                d->sync_lpf = s;
+                d->desp_p0 = (float)p0q * scale;
+                d->desp_p1 = (float)p1q * scale;
+                d->sync_int = si;
+                d->in_sync = ins;
+                d->sync_run = srun;
+                d->edge_defer = (uint8_t)edef;
+                d->line_len += 7;
+                d->line_pos += 7;
+                d->sample_pos += 7;
+                d->env_tick += 7;
+                used = n + 7u;
+                n += 6;
+                continue;
+            }
+        }
+        if (d->despiker_mode == CVBS_DESPIKER_OFF && !d->deemph_active &&
+            (d->env_tick & 7u) == 1u && count - n >= 8u && d->sync_int == 0 &&
+            d->line_len <= 2040 && d->line_pos + 8 < d->line_limit) {
+            float y = d->lpf_y, s = d->sync_lpf;
+            const float low = d->sync_thr_cur;
+            float *lb = &d->line_buf[d->line_len];
+            int safe = 1;
+#pragma clang loop unroll(full)
+            for (int j = 0; j < 7; ++j) {
+                float z = sign * (float)phase[n+j] * scale;
+                y += d->lpf_alpha * (z - y);
+                s += d->sync_lpf_alpha * (z - s);
+                lb[j] = y;
+                safe &= s >= low;
+            }
+            {
+                float z = sign * (float)phase[n+7] * scale;
+                y += d->lpf_alpha * (z - y);
+                s += d->sync_lpf_alpha * (z - s);
+                lb[7] = y;
+            }
+            float le = d->level_init;
+            float sl = d->sync_level, wl = d->white_level;
+            if (le < 128.0f) {
+                if (le == 0.0f) {
+                    sl = s;
+                    wl = s + 0.2f;
+                } else {
+                    if (s < sl) sl = s;
+                    if (s > wl) wl = s;
+                }
+                le += 1.0f;
+            } else {
+                float ds = s - sl;
+                if (ds < -0.35f) ds = -0.35f;
+                if (s < sl) sl += 0.03f * ds;
+                else        sl += 0.00003f * ds;
+                float dw = s - wl;
+                if (dw > 0.35f) dw = 0.35f;
+                if (s > wl) wl += 0.015f * dw;
+                else        wl += 0.00002f * dw;
+            }
+            float span = wl - sl;
+            if (span < 0.08f) span = 0.08f;
+            const float nstc = (d->hsync_locked && d->sync_thr_locked != 0.0f)
+                                   ? d->sync_thr_locked
+                                   : (sl + 0.145f * span);
+            if (s < nstc) safe = 0;
+            if (safe) {
+                d->line_has_raw = 1;
+                d->lpf_y = y;
+                d->sync_lpf = s;
+                d->level_init = le;
+                d->sync_level = sl;
+                d->white_level = wl;
+                d->sync_thr_cur = nstc;
+                d->line_len += 8;
+                d->line_pos += 8;
+                d->sample_pos += 8;
+                d->env_tick += 8;
+                used = n + 8u;
+                n += 7;
+                continue;
+            }
+        }
+        if (d->despiker_mode == CVBS_DESPIKER_OFF && !d->deemph_active &&
+            (d->env_tick & 7u) == 1u && count - n >= 7u &&
+            d->line_len <= 2041 && d->line_pos + 7 < d->line_limit &&
+            d->sync_int > 0) {
+            float y = d->lpf_y, s = d->sync_lpf, low = d->sync_thr_cur;
+            float *lb = &d->line_buf[d->line_len];
+            int all_low = 1, all_high = 1;
+#pragma clang loop unroll(full)
+            for (int j = 0; j < 7; ++j) {
+                float z = sign * (float)phase[n+j] * scale;
+                y += d->lpf_alpha * (z - y);
+                s += d->sync_lpf_alpha * (z - s);
+                lb[j] = y;
+                all_low &= (s < low);
+                all_high &= (s >= low);
+            }
+            if (all_low && (d->in_sync ||
+                ((float)d->sync_run + 7.0f <
+                 (float)((d->resync || d->edge_defer) ? d->resync_run_s
+                                                      : d->min_hsync_s))) &&
+                d->sync_run + 7 < d->vsync_s) {
+                d->line_has_raw = 1;
+                d->lpf_y = y;
+                d->sync_lpf = s;
+                d->sync_int += 7.0f;
+                d->sync_run = (int)d->sync_int;
+                d->line_len += 7;
+                d->line_pos += 7;
+                d->sample_pos += 7;
+                d->env_tick += 7;
+                used = n + 7u;
+                n += 6;
+                continue;
+            }
+            if (all_high) {
+                float si = d->sync_int;
+                int ins = d->in_sync, srun = d->sync_run, edef = d->edge_defer;
+                for (int j = 0; j < 7; ++j) {
+                    si -= 2.0f;
+                    if (si <= 0.0f) { si = 0.0f; ins = 0; srun = 0; edef = 0; }
+                }
+                d->line_has_raw = 1;
+                d->lpf_y = y;
+                d->sync_lpf = s;
+                d->sync_int = si;
+                d->in_sync = ins;
+                d->sync_run = srun;
+                d->edge_defer = (uint8_t)edef;
+                d->line_len += 7;
+                d->line_pos += 7;
+                d->sample_pos += 7;
+                d->env_tick += 7;
+                used = n + 7u;
+                n += 6;
+                continue;
+            }
+        }
         if ((d->env_tick & 7u) == 1u && count - n >= need && d->sync_int == 0 &&
             d->line_len <= 2041 && d->line_pos+7 < d->line_limit &&
             (d->despiker_mode != CVBS_DESPIKER_NEIGHBOR || d->desp_count >= 2)) {
+            if (d->despiker_mode == CVBS_DESPIKER_NEIGHBOR &&
+                !d->deemph_active) {
+                /* Fast clean-block path for the one-sample-delay neighbor
+                 * despiker: unrolled 7 samples, fall back on any spike. */
+                float y = d->lpf_y, s = d->sync_lpf, low = d->sync_thr_cur;
+                const int sgn = (sign > 0.0f) ? 1 : -1;
+                const float inv_scale = 1.0f / scale;
+                float qf0 = d->desp_p0 * inv_scale * (float)sgn;
+                float qf1 = d->desp_p1 * inv_scale * (float)sgn;
+                int p0q = (int)(qf0 + (qf0 >= 0.0f ? 0.5f : -0.5f));
+                int p1q = (int)(qf1 + (qf1 >= 0.0f ? 0.5f : -0.5f));
+                const int tc = (int)(despike_thr_for(d) / scale);
+                float *lb = &d->line_buf[d->line_len];
+                int safe = 1;
+#pragma clang loop unroll(full)
+                for (int j = 0; j < 7; ++j) {
+                    int qz = (int)phase[n+j] * sgn;
+                    int hi = p0q > qz ? p0q : qz;
+                    int lo = p0q < qz ? p0q : qz;
+                    safe &= (int)(p1q <= hi + tc) & (int)(p1q >= lo - tc);
+                    int qb = p1q;
+                    p0q = p1q;
+                    p1q = qz;
+                    float bb = (float)qb * scale;
+                    y += d->lpf_alpha * (bb - y);
+                    s += d->sync_lpf_alpha * (bb - s);
+                    lb[j] = y;
+                    safe &= s >= low;
+                }
+                if (safe) {
+                    d->line_has_raw = 1;
+                    d->lpf_y = y;
+                    d->sync_lpf = s;
+                    d->desp_p0 = (float)p0q * scale;
+                    d->desp_p1 = (float)p1q * scale;
+                    d->line_len += 7;
+                    d->line_pos += 7;
+                    d->sample_pos += 7;
+                    d->env_tick += 7;
+                    used = n + 7u;
+                    n += 6;
+                    continue;
+                }
+            }
             if ((d->despiker_mode == CVBS_DESPIKER_OFF || impulse) &&
                 !d->deemph_active) {
                 /* Live Pigeon watch path: no legacy click/burst/raw scratch
@@ -3446,6 +3935,7 @@ static int fm_cvbs_process_phase_i8_impl(fm_cvbs_demod_t *d, const int8_t *phase
             }
             float y = d->lpf_y, s = d->sync_lpf, low = d->sync_thr_cur;
             const int neighbor = (d->despiker_mode == CVBS_DESPIKER_NEIGHBOR);
+            const float dthr = despike_thr_for(d);
             const int check_clk = (d->despiker_mode == CVBS_DESPIKER_LEGACY &&
                                    d->pq_mode != CVBS_PQ_SHARP && d->declick_on);
             const int deemph_on = d->deemph_active;
@@ -3478,8 +3968,7 @@ static int fm_cvbs_process_phase_i8_impl(fm_cvbs_demod_t *d, const int8_t *phase
                 if (neighbor) {
                     float hi = p0 > z ? p0 : z;
                     float lo = p0 < z ? p0 : z;
-                    if (p1 > hi + CVBS_DESPIKE_THR ||
-                        p1 < lo - CVBS_DESPIKE_THR) {
+                    if (p1 > hi + dthr || p1 < lo - dthr) {
                         safe = 0;
                         break;
                     }
@@ -3689,28 +4178,38 @@ void fm_cvbs_blit_fb_640x360_rows(const uint32_t *fb, int src_h, int pq_mode,
         const int8x16_t vw3 = vdupq_n_s8((int8_t)w3);
         const int16x8_t seed = vdupq_n_s16((int16_t)(8192 + 128 * w3));
         const uint16x8_t bias = vdupq_n_u16(8192);
-        for (; x + 4 <= CVBS_OUT_W; x += 4) {
-            uint8x16_t b0 = vreinterpretq_u8_u32(vld1q_u32(s0 + x));
-            uint8x16_t b1 = vreinterpretq_u8_u32(vld1q_u32(s1 + x));
-            uint8x16_t b2 = vreinterpretq_u8_u32(vld1q_u32(s2 + x));
-            uint8x16_t b3 = vreinterpretq_u8_u32(vld1q_u32(s3 + x));
-            int8x16_t centered = vreinterpretq_s8_u8(veorq_u8(b3, vdupq_n_u8(128)));
-            uint16x8_t lo = vreinterpretq_u16_s16(
-                vmlal_s8(seed, vget_low_s8(centered), vget_low_s8(vw3)));
-            uint16x8_t hi = vreinterpretq_u16_s16(vmlal_high_s8(seed, centered, vw3));
-            lo = vmlal_u8(lo, vget_low_u8(b1), vget_low_u8(vw1));
-            hi = vmlal_high_u8(hi, b1, vw1);
-            lo = vmlal_u8(lo, vget_low_u8(b2), vget_low_u8(vw2));
-            hi = vmlal_high_u8(hi, b2, vw2);
-            lo = vmlsl_u8(lo, vget_low_u8(b0), vget_low_u8(vw0));
-            hi = vmlsl_high_u8(hi, b0, vw0);
-            /* Saturating subtraction clips negatives, then round
-             * (sum + 64) >> 7 and clamp to 255 while narrowing. */
-            uint8x8_t a = vqrshrn_n_u16(vqsubq_u16(lo, bias), 7);
-            uint8x16_t packed = vqrshrn_high_n_u16(a, vqsubq_u16(hi, bias), 7);
-            vst1q_u32(dst + x, vorrq_u32(vreinterpretq_u32_u8(packed),
-                                         vdupq_n_u32(0xff000000u)));
+#define G2_BLIT4(OFF) do { \
+            uint8x16_t b0 = vreinterpretq_u8_u32(vld1q_u32(s0 + x + (OFF))); \
+            uint8x16_t b1 = vreinterpretq_u8_u32(vld1q_u32(s1 + x + (OFF))); \
+            uint8x16_t b2 = vreinterpretq_u8_u32(vld1q_u32(s2 + x + (OFF))); \
+            uint8x16_t b3 = vreinterpretq_u8_u32(vld1q_u32(s3 + x + (OFF))); \
+            int8x16_t centered = vreinterpretq_s8_u8(veorq_u8(b3, vdupq_n_u8(128))); \
+            uint16x8_t lo = vreinterpretq_u16_s16( \
+                vmlal_s8(seed, vget_low_s8(centered), vget_low_s8(vw3))); \
+            uint16x8_t hi = vreinterpretq_u16_s16( \
+                vmlal_high_s8(seed, centered, vw3)); \
+            lo = vmlal_u8(lo, vget_low_u8(b1), vget_low_u8(vw1)); \
+            hi = vmlal_high_u8(hi, b1, vw1); \
+            lo = vmlal_u8(lo, vget_low_u8(b2), vget_low_u8(vw2)); \
+            hi = vmlal_high_u8(hi, b2, vw2); \
+            lo = vmlsl_u8(lo, vget_low_u8(b0), vget_low_u8(vw0)); \
+            hi = vmlsl_high_u8(hi, b0, vw0); \
+            uint8x8_t a = vqrshrn_n_u16(vqsubq_u16(lo, bias), 7); \
+            uint8x16_t packed = vqrshrn_high_n_u16(a, vqsubq_u16(hi, bias), 7); \
+            packed = vminq_u8(vmaxq_u8(packed, vminq_u8(b1, b2)), vmaxq_u8(b1, b2)); \
+            vst1q_u32(dst + x + (OFF), vorrq_u32(vreinterpretq_u32_u8(packed), \
+                                                  vdupq_n_u32(0xff000000u))); \
+        } while (0)
+        for (; x + 16 <= CVBS_OUT_W; x += 16) {
+            G2_BLIT4(0);
+            G2_BLIT4(4);
+            G2_BLIT4(8);
+            G2_BLIT4(12);
         }
+        for (; x + 4 <= CVBS_OUT_W; x += 4) {
+            G2_BLIT4(0);
+        }
+#undef G2_BLIT4
 #else
         const int16x8_t vw0 = vdupq_n_s16((int16_t)w0);
         const int16x8_t vw1 = vdupq_n_s16((int16_t)w1);
@@ -3743,7 +4242,9 @@ void fm_cvbs_blit_fb_640x360_rows(const uint32_t *fb, int src_h, int pq_mode,
             uint16x8_t lo = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(a0)), vmovn_u32(vreinterpretq_u32_s32(a1)));
             uint16x8_t hi = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(a2)), vmovn_u32(vreinterpretq_u32_s32(a3)));
             uint32x4_t packed = vreinterpretq_u32_u8(vcombine_u8(vmovn_u16(lo), vmovn_u16(hi)));
-            vst1q_u32(dst + x, vorrq_u32(packed, vdupq_n_u32(0xff000000u)));
+            uint8x16_t bp = vreinterpretq_u8_u32(packed);
+            bp = vminq_u8(vmaxq_u8(bp, vminq_u8(b1, b2)), vmaxq_u8(b1, b2));
+            vst1q_u32(dst + x, vorrq_u32(vreinterpretq_u32_u8(bp), vdupq_n_u32(0xff000000u)));
         }
 #endif
 #endif
@@ -3755,9 +4256,15 @@ void fm_cvbs_blit_fb_640x360_rows(const uint32_t *fb, int src_h, int pq_mode,
                      w2 * (int)((p2 >>  8) & 0xff) + w3 * (int)((p3 >>  8) & 0xff) + 64) >> 7;
             int b = (w0 * (int)( p0        & 0xff) + w1 * (int)( p1        & 0xff) +
                      w2 * (int)( p2        & 0xff) + w3 * (int)( p3        & 0xff) + 64) >> 7;
-            if (r < 0) r = 0; else if (r > 255) r = 255;
-            if (g < 0) g = 0; else if (g > 255) g = 255;
-            if (b < 0) b = 0; else if (b > 255) b = 255;
+            int r1 = (int)((p1 >> 16) & 0xff), r2 = (int)((p2 >> 16) & 0xff);
+            int g1 = (int)((p1 >>  8) & 0xff), g2 = (int)((p2 >>  8) & 0xff);
+            int b1 = (int)( p1        & 0xff), b2 = (int)( p2        & 0xff);
+            int rlo = r1 < r2 ? r1 : r2, rhi = r1 > r2 ? r1 : r2;
+            int glo = g1 < g2 ? g1 : g2, ghi = g1 > g2 ? g1 : g2;
+            int blo = b1 < b2 ? b1 : b2, bhi = b1 > b2 ? b1 : b2;
+            if (r < rlo) r = rlo; else if (r > rhi) r = rhi;
+            if (g < glo) g = glo; else if (g > ghi) g = ghi;
+            if (b < blo) b = blo; else if (b > bhi) b = bhi;
             dst[x] = 0xff000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
         }
     }
