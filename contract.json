@@ -119,7 +119,8 @@
     "table": { "zv902": [0], "zv300": [22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 40, 39, 38, 72, 71, 70, 69, 68, 67, 107, 106, 105, 104, 103, 102, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 129, 128], "zv900": [0] },
     "$comment_presets": "The first of the search's gain tables with its three presets (view/radio.c, GAIN), 0x13c apart. zv300: 01.00.1500, the same words as on zv902, found in the radio's RAM (2027-01-01).",
     "presets_at": { "zv902": 1898411112, "zv300": 1898409304, "zv900": 0 },
-    "layout": { "zv902": 1, "zv300": 2, "zv900": 2 }  },
+    "layout": { "zv902": 1, "zv300": 2, "zv900": 2 }
+  },
   "rxdfe": {
     "$comment": "The four receiver chains' counters: ticks at ticks_base + 0x1000*i (1 kHz; on zv300 all four tick with the words of four) and the power meter at power_base + 0x1000*i, the same on both goggles.",
     "ticks_base": { "zv902": 1375998136, "zv300": 1375998136, "zv900": 0 },

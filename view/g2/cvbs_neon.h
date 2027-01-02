@@ -55,7 +55,11 @@ static inline uint32x4_t byte4(float32x4_t v)
 }
 
 #define CVBS_SPLIT_X 360
-#define CVBS_HALO_X  52
+/* Include context for both chroma passes and the luma filter. Rebuild each
+ * 17-tap running sum inside the shared region once its inputs are valid on
+ * both tiles. Otherwise accumulated rounding can flip a downstream gate.
+ * The vector loops start at x0+9 and need the window centered at x-1. */
+#define CVBS_HALO_X  76
 #define CVBS_NWORKERS 2
 
 /* Per-worker scratch context (two pixel workers process left/right halves). */
@@ -353,6 +357,13 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
             int c = x1 - 8;
             if (c < x) c = x;
             for (; x + 4 <= c; x += 4) {
+                if (x == CVBS_SPLIT_X - 64 + 1) {
+                    su = sv = zero;
+                    for (int j = x - 9; j < x + 8; ++j) {
+                        su += C->csig[j];
+                        sv += C->rv[j];
+                    }
+                }
                 float32x4x2_t a01 = vld1q_f32_x2((const float *)(C->csig + x + 8));
                 float32x4x2_t a23 = vld1q_f32_x2((const float *)(C->csig + x + 10));
                 float32x4x2_t r01 = vld1q_f32_x2((const float *)(C->csig + x - 9));
@@ -672,6 +683,13 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 int c = x1 - 8;
                 if (c < x) c = x;
                 for (; x + 4 <= c; x += 4) {
+                    if (x == CVBS_SPLIT_X - 44 + 1) {
+                        su = sv = zero;
+                        for (int j = x - 9; j < x + 8; ++j) {
+                            su += C->csig[j];
+                            sv += C->rv[j];
+                        }
+                    }
                     float32x4x2_t a01 = vld1q_f32_x2((const float *)(C->csig + x + 8));
                     float32x4x2_t a23 = vld1q_f32_x2((const float *)(C->csig + x + 10));
                     float32x4x2_t r01 = vld1q_f32_x2((const float *)(C->csig + x - 9));
@@ -984,6 +1002,10 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 int c = x1 - 8;
                 if (c < x) c = x;
                 for (; x + 4 <= c; x += 4) {
+                    if (x == CVBS_SPLIT_X - 12 + 1) {
+                        sum = zero;
+                        for (int j = x - 9; j < x + 8; ++j) sum += C->ytmp[j];
+                    }
                     float32x4x2_t a01 = vld1q_f32_x2((const float *)(C->ytmp + x + 8));
                     float32x4x2_t a23 = vld1q_f32_x2((const float *)(C->ytmp + x + 10));
                     float32x4x2_t r01 = vld1q_f32_x2((const float *)(C->ytmp + x - 9));
@@ -1256,6 +1278,7 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 } else { \
                     float32x4_t rp_sc = vmaxq_f32(vminq_f32((rp_mm - vlo2) * vcinv, vone), zero); \
                     rp_sc = rp_sc * rp_sc * vfmsq_f32(vdupq_n_f32(3.0f), rp_sc, vdupq_n_f32(2.0f)); \
+                    rp_sc *= uc_mask; \
                     rp_u0 *= rp_sc; rp_v0 *= rp_sc; rp_u1 *= rp_sc; rp_v1 *= rp_sc; \
                     float32x4_t rp_r0f, rp_g0f, rp_b0f, rp_r1f, rp_g1f, rp_b1f; \
                     gamut_rgb(rp_y0, rp_u0, rp_v0, &rp_r0f, &rp_g0f, &rp_b0f); \
@@ -1860,5 +1883,11 @@ static void queue_row(fm_cvbs_demod_t *d, uint32_t *dst, float blank,
     job->parity[k] = d->field_parity & 1;
     job->field_id[k] = field_id;
     for (int i = 0; i < d->px_min_len; ++i) job->samples[k][i] = d->line_buf[i];
+    /* Submission can invoke the row hook inline, including the last row. */
+    if (d->gap_sus_decoding)
+        d->gap_sus_written[d->gap_sus_n] = 1;
+    else
+        d->row_written[row_y] = 1;
+    d->row_queued[row_y] = 1;
     if (job->count == CVBS_BATCH_ROWS) submit_batch();
 }

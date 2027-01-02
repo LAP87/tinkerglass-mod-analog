@@ -16,7 +16,51 @@ The working host tools and full bench record live in OpenDJI branch
 `docs/guides/g2-analog.md` and
 `findings/sdr/g2-pigeon-analog-rx-and-display.md`.
 
+## Checking an existing session without starting the radio
+
+`tools/g2_observe.py` reads the G2 phase-I8 status and the tail of the VIDEO0
+strip log. It selects the verified G2 transport, needs no OpenDJI checkout and
+never launches or configures the receiver. Output goes to the host. Use one
+file per steady interval. The first check works with the transmitter off.
+
+```sh
+python3 tools/g2_observe.py observe --seconds 6 > baseline.jsonl
+python3 tools/g2_observe.py review baseline.jsonl --input-only
+python3 tools/g2_observe.py review steady.jsonl --freq 5658
+```
+
+For the last command, collect a separate steady video interval with the same
+observer and redirect it to `steady.jsonl`. The input check requires fresh
+status reports with positive phase throughput. Full review also checks
+horizontal lock duty (at least 95%), vertical sync, completed fields and
+publication within 10% of the 50 or 60 fields/s target. It compares completed
+strip fields with VIDEO0 commits in the same receiver epoch. These are bench
+screening thresholds. Missing logs are inconclusive. The counters cannot
+prove image content, panel visibility, a specific transmitter, color fidelity
+or end-to-end latency. Confirm motion and OSD on the physical display.
+
 ## Using G2 analog with Tinkerglass
+
+Before connecting the goggles, run `python3 tools/g2_host.py check --opendji /path/to/OpenDJI`
+from the analog mod. This checks the local launcher syntax and default start
+options, required files, hook size and ELF target architectures. It does not
+run ADB, verify firmware compatibility or establish radio lock. Startup repeats
+the structural checks before selecting the device.
+
+The offline check prints the local hook size and SHA-256. To reproduce the
+OpenDJI reference, append `--expect-hook-sha256 fa67f44c1900bdf3e12232883822d74a3cf5b370153aead15972570db24eaec4`.
+With identical hook source at OpenDJI `0bc0f11`, ARM GCC 16.2.0 reproduced
+the 3,746-byte reference and 15.3.1 produced 3,742 bytes. A match establishes
+only the local hook identity. The packaged receiver is built separately.
+
+The G2 viewer checks that its workspace is on tmpfs and that it can create,
+unlink and write a scratch file before requesting the display. The ADB shell
+and the running app can have different permissions. A failed workspace check
+leaves the display with DJI. Missing Pigeon USB remains a waiting state.
+If the receiver fails to execute or cannot open, size or map the video buffer,
+the viewer requests display release and exits with an error. These checks cover
+the video workspace only. TinkerGlass installation files and settings use
+userdata.
 
 1. Install Tinkerglass on the G2 and make sure this `analog` mod (`zv900` in
    `platforms`) is installed. Open **Analog FPV** on the goggles (or
@@ -32,6 +76,14 @@ The working host tools and full bench record live in OpenDJI branch
    python3 tools/g2_host.py start --opendji /path/to/OpenDJI \
        --transport <g2-adb-transport> --freq 5658 --std ntsc
    ```
+
+   The default is NTSC. For an unknown camera format, `--std auto` lets the
+   decoder use field line counts to choose NTSC or PAL. The viewer reads the
+   setting when it starts the receiver. Reopen Analog FPV if the receiver
+   was already running. The companion normally writes persistent app settings.
+   With `--no-config` the viewer keeps its existing settings. Check the
+   detected standard after sync settles and verify motion and color on the
+   panel. A frame count alone cannot verify the standard.
 
    Without `--vendor-dir`, the companion pulls the unit's stock
    `/vendor/modem_firmware/pigeon/{normal,cp,info}.img` read-only into a local
@@ -87,7 +139,7 @@ USB-mode and permanent-write symbols.
   worker filesystem writes cannot stall the field loop. The daemon pins the
   USB reaper to CPU0 (SCHED_FIFO 40), the demod thread to CPU2 (nice -20,
   SCHED_FIFO 60), and the two NEON pixel workers to CPU1 and CPU3 (nice -15,
-  SCHED_FIFO 55; width split 360/280 with a 52-pixel halo; worker 1 performs
+  SCHED_FIFO 55; width split 360/280 with a 76-pixel halo; worker 1 performs
   the post-batch temporal copy and rolling-band blit). Both workers always
   consume every batch slot, so switching between SHARP and AUTO/RESCUE keeps
   the two-worker queue aligned. It consumes phase-I8 via 32 URBs and a 2 MiB
@@ -105,7 +157,15 @@ USB-mode and permanent-write symbols.
   runtime flag `/data/tinkerglass/run/analog/g2-video0-nostrip` remains as a
   fallback selector for legacy full-frame VIDEO0 updates.
 
-## Bench results (LIVE, 2027-01-01)
+The rolling viewer stages up to one band (320 KiB) before committing covered
+rows to its shadow. A failed second sequence check leaves both the shadow
+and its version counters intact. Each bounded scanout update includes the
+triangle scaler’s extra luma line on either side in its exclusion window.
+
+## LAP87 reference bench results (LIVE, 2027-01-01)
+
+These measurements describe the upstream reference. Remeasure timing and
+image quality with the integration changes before claiming equivalent results.
 
 The G2 mod was installed and run live on the `10.00.81.98` (Android 39158)
 bench unit with the unit's own patched `za530` volatile image at 5658 MHz,

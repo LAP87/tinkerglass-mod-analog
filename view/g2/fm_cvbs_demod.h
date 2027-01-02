@@ -214,6 +214,7 @@ struct fm_cvbs_demod_t {
     uint8_t  gap_events_last;  /* same, for the last completed field */
     uint8_t  gap_cand_cls;     /* pending candidate class (0 = none) */
     uint8_t  gap_rephase;      /* next confirmed jump only re-phases the flywheel */
+    uint8_t  gap_sus_decoding; /* hold provisional coverage through synchronous callbacks */
     uint8_t  gap_sus_n;        /* provisional flywheel rows held below */
     uint8_t  edge_defer;       /* early edge waiting for the full H-sync width */
     uint8_t  edge_prev_inc;    /* the last accepted H edge advanced the line index */

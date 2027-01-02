@@ -484,6 +484,16 @@ static __attribute__((used, noreturn)) void raw_conv_entry(void) {
     }
 }
 
+static void raw_poll_commands(void) {
+    int stop_req = 0;
+    poll_cmd_file(g_raw_odji_dir, &g_demod, &g_raw_cmd_freq, &stop_req);
+    g_freq_mhz_shared = g_raw_cmd_freq;
+    if (stop_req) {
+        g_raw_stop_flag = 1U;
+        sc1(SYS_exit_thread, 0);
+    }
+}
+
 static __attribute__((used, noreturn)) void raw_demod_entry(void) {
     raw_set_thread_name("raw_demod");
     raw_pin_cpu(2);
@@ -515,7 +525,11 @@ static __attribute__((used, noreturn)) void raw_demod_entry(void) {
             } else {
                 idle_since = 0U;
             }
-            raw_futex_wait(&g_phase_head, head);
+            /* A stopped sender produces no further wakes. Keep the control
+             * path responsive without polling on every short USB gap. */
+            struct timespec timeout = {0, 100000000};
+            i64 rc = sc6(SYS_futex, (i64)&g_phase_head, 128, (i64)head, (i64)&timeout, 0, 0);
+            if (rc == -110) raw_poll_commands(); /* Linux ETIMEDOUT */
             continue;
         }
         idle_since = 0U;
@@ -571,15 +585,7 @@ static __attribute__((used, noreturn)) void raw_demod_entry(void) {
             last_fields = g_demod.frames_completed;
             demod_snap_write();
         }
-        if ((++g_raw_cmd_tick & 63U) == 0U) {
-            int stop_req = 0;
-            poll_cmd_file(g_raw_odji_dir, &g_demod, &g_raw_cmd_freq, &stop_req);
-            g_freq_mhz_shared = g_raw_cmd_freq;
-            if (stop_req) {
-                g_raw_stop_flag = 1U;
-                sc1(SYS_exit_thread, 0);
-            }
-        }
+        if ((++g_raw_cmd_tick & 63U) == 0U) raw_poll_commands();
     }
 }
 
@@ -603,7 +609,7 @@ static __attribute__((used, noreturn)) void raw_status_entry(void) {
     sc2(SYS_clock_gettime, CLOCK_MONOTONIC, (i64)&t_start);
     t_last = t_start;
     u32 last_pub_sec = 0U, last_fields = 0U, last_lock_fields = 0U;
-    u32 total_bytes = 0U;
+    u64 total_bytes = 0U;
     /* Poll the stop flag a few times a second; only touch files on a second
      * boundary, off the USB reaper thread. */
     struct timespec ts = {0, 200000000};
@@ -618,13 +624,13 @@ static __attribute__((used, noreturn)) void raw_status_entry(void) {
         u64 dt_ms = (dt_ns > 1000000LL) ? (u64)(dt_ns / 1000000LL) : 1000ULL;
         u32 win = __atomic_exchange_n(&g_win_bytes, 0U, __ATOMIC_RELAXED);
         total_bytes += win;
-        u32 raw_kbps = (u32)(((u64)win * 1000ULL) / dt_ms);
+        u32 raw_kbps = g2_rate_kbytes(win, dt_ms);
         u32 eq_kbps = g_stream_phase_input ? raw_kbps : (raw_kbps / 2U);
         demod_snap_t snap;
         demod_snap_read(&snap);
         u32 status_mono_ms = (u32)((u64)now_ts.tv_sec * 1000ULL +
                                    (u64)now_ts.tv_nsec / 1000000ULL);
-        u32 fps = snap.published - last_pub_sec;
+        u32 fps = g2_rate_fps(snap.published, last_pub_sec, dt_ms);
         last_pub_sec = snap.published;
         u32 dfields = snap.fields - last_fields;
         u32 dlock = snap.lock_fields - last_lock_fields;
@@ -649,7 +655,7 @@ static __attribute__((used, noreturn)) void raw_status_entry(void) {
         log_str(" rows="); log_u32(snap.rows);
         log_str(" strips="); log_u32(g_raw_pub.bands_published);
         log_str(" srepair="); log_u32(g_raw_pub.bands_repair);
-        log_str(" MB="); log_u32(total_bytes >> 20);
+        log_str(" MB="); log_u32((u32)(total_bytes / 1000000ULL));
         log_str("\n");
 
         if (g_raw_bench_sec > 0U &&
@@ -893,7 +899,11 @@ static int run_raw_daemon(const char *usb_path, const char *odji_dir,
     if (shm_fd < 0) { log_str("open sdr-canvas.shm failed\n"); return 2; }
     const i64 shm_size = g_raw_strip_bands
         ? (i64)sizeof(odji_canvas_shm_ext_t) : (i64)sizeof(odji_canvas_shm_t);
-    sc2(SYS_ftruncate, shm_fd, shm_size);
+    if (sc2(SYS_ftruncate, shm_fd, shm_size) < 0) {
+        log_str("cannot size sdr-canvas.shm\n");
+        sc1(SYS_close, shm_fd);
+        return 3;
+    }
     i64 shm_map = sc6(SYS_mmap, 0, shm_size,
                       PROT_RW, MAP_SHARED, shm_fd, 0);
     if (shm_map < 0 && shm_map > -4096) { log_str("mmap sdr-canvas.shm failed\n"); return 3; }

@@ -614,10 +614,54 @@ static void daemonize_self(const char *log_path) {
     }
 }
 
+#include "receiver_rate.h"
 #include "pigeon_raw_path.h"
 
 static u8  g_bench_buf[USB_URB_SZ] __attribute__((aligned(4096)));
 static odji_canvas_shm_t g_bench_shm;
+
+/* The tail of even a short USB batch can already contain the top of
+ * the next picture. Copy each completed field before consuming that tail. */
+typedef struct {
+    u32 seq, published, fields, locked, snow_tick, epoch;
+    i64 last_lock_sec;
+} full_stream_t;
+
+static void full_consume(full_stream_t *s, volatile odji_canvas_shm_t *shm,
+                         const i8 *phase, u32 n, u32 freq, i64 now_sec,
+                         int allow_snow, int bench) {
+    u32 offset = 0U;
+    while (offset < n) {
+        u32 used = 0U;
+        int done = fm_cvbs_push_phase_i8_until_field(&g_demod, phase + offset,
+                                                     n - offset, s->seq++, &used);
+        if (!used) break;
+        offset += used;
+        if (done <= 0) continue;
+        s->fields++;
+        if (!g_demod.hsync_locked) continue;
+        s->locked++;
+        if (g_demod.rows_last_field < g_min_rows) continue;
+        u32 now = mono_us();
+        if (!bench && !demod_should_publish(&g_demod, now)) {
+            g_good_dropped++;
+            continue;
+        }
+        if (!bench) g_good_last_pub_us = now;
+        fm_cvbs_flush_fb(&g_demod);
+        fm_cvbs_blit_640x360(&g_demod, g_canvas_px, ODJI_CANVAS_W);
+        odji_canvas_shm_publish_field(shm, 1U, freq, (odji_i32)g_demod.est_snr_db,
+                                      0U, g_demod.color_locked ? 100U : 80U,
+                                      g_canvas_px, g_demod.frames_completed, mono_us(), s->epoch);
+        s->published++;
+        s->last_lock_sec = now_sec;
+    }
+    if (allow_snow && n >= 256U && !g_demod.hsync_locked && now_sec - s->last_lock_sec >= 6) {
+        render_unlocked_snow(g_canvas_px, phase, n, s->snow_tick++);
+        odji_canvas_shm_publish_field(shm, 1U, freq, (odji_i32)g_demod.est_snr_db, 0U,
+                                      10U, g_canvas_px, g_demod.frames_completed, mono_us(), s->epoch);
+    }
+}
 
 static int run_bench_stdin(u32 freq_mhz, u32 sample_rate, int enable_color, cvbs_std_t std,
                            cvbs_pq_mode_t pq_mode, u32 chroma_pct, int ntsc_setup,
@@ -638,8 +682,7 @@ static int run_bench_stdin(u32 freq_mhz, u32 sample_rate, int enable_color, cvbs
 #endif
     struct timespec t0 = {0, 0}, t1 = {0, 0};
     sc2(SYS_clock_gettime, CLOCK_MONOTONIC, (i64)&t0);
-    u32 demod_seq = 1U, pub_frames = 0U, last_completed = 0U;
-    u32 field_epoch = mono_us() | 1U;
+    full_stream_t stream = { .seq = 1U, .epoch = mono_us() | 1U };
     u64 total_bytes = 0U;
     for (;;) {
         i64 n = sc3(SYS_read, 0, (i64)g_bench_buf, (i64)USB_URB_SZ);
@@ -649,20 +692,11 @@ static int run_bench_stdin(u32 freq_mhz, u32 sample_rate, int enable_color, cvbs
         }
         if (n == 0) break;
         total_bytes += (u64)n;
-        fm_cvbs_push_phase_i8(&g_demod, (const i8 *)g_bench_buf, (u32)n, demod_seq++);
-        if (g_demod.frames_completed != last_completed) {
-            last_completed = g_demod.frames_completed;
-            if (g_demod.hsync_locked && g_demod.rows_last_field >= g_min_rows) {
-                fm_cvbs_blit_640x360(&g_demod, g_canvas_px, ODJI_CANVAS_W);
-                odji_canvas_shm_publish_field(&g_bench_shm, 1U, freq_mhz,
-                                              (odji_i32)g_demod.est_snr_db, 0U,
-                                              g_demod.color_locked ? 100U : 80U,
-                                              g_canvas_px, g_demod.frames_completed,
-                                              mono_us(), field_epoch);
-                pub_frames++;
-            }
-        }
+        full_consume(&stream, &g_bench_shm, (const i8 *)g_bench_buf, (u32)n,
+                     freq_mhz, 0, 0, 1);
     }
+    fm_cvbs_flush_fb(&g_demod);
+    u32 pub_frames = stream.published;
     sc2(SYS_clock_gettime, CLOCK_MONOTONIC, (i64)&t1);
     i64 dt_ns = (t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec);
     u32 dt_ms = (dt_ns > 1000000LL) ? (u32)(dt_ns / 1000000LL) : 1U;
@@ -819,7 +853,11 @@ int c_main(int argc, char **argv) {
     path_join(shmp, sizeof(shmp), odji_dir, "sdr-canvas.shm");
     int shm_fd = (int)sc4(SYS_openat, AT_FDCWD, (i64)shmp, O_RDWR | O_CREAT, 0666);
     if (shm_fd < 0) { log_str("open sdr-canvas.shm failed\n"); return 2; }
-    sc2(SYS_ftruncate, shm_fd, (i64)sizeof(odji_canvas_shm_t));
+    if (sc2(SYS_ftruncate, shm_fd, (i64)sizeof(odji_canvas_shm_t)) < 0) {
+        log_str("cannot size sdr-canvas.shm\n");
+        sc1(SYS_close, shm_fd);
+        return 3;
+    }
     i64 shm_map = sc6(SYS_mmap, 0, (i64)sizeof(odji_canvas_shm_t),
                       PROT_RW, MAP_SHARED, shm_fd, 0);
     if (shm_map < 0 && shm_map > -4096) { log_str("mmap sdr-canvas.shm failed\n"); return 3; }
@@ -863,11 +901,8 @@ int c_main(int argc, char **argv) {
     t_last = t_start;
 
     u64 win_bytes = 0U, total_bytes = 0U;
-    u32 demod_seq = 1U, pub_frames = 0U, last_pub_sec = 0U, last_completed = 0U;
-    u32 fields_win = 0U, lock_win = 0U;
-    u32 snow_tick = 0U, empty_loops = 0U;
-    u32 field_epoch = mono_us() | 1U;
-    i64 last_lock_sec = -10;
+    full_stream_t stream = { .seq = 1U, .epoch = mono_us() | 1U, .last_lock_sec = -10 };
+    u32 last_pub_sec = 0U, empty_loops = 0U;
     int stop_req = 0;
     u32 coal_len = 0U;
 
@@ -901,10 +936,7 @@ int c_main(int argc, char **argv) {
             break;
         }
 
-        /* 2. Consume head_seq in strict FIFO order, coalescing several 1 ms
-         * URBs into one demod call.  The NEON pixel worker is drained once at
-         * the end of each push_phase_i8() call; 1 ms calls spent ~30% of the
-         * main core waiting for it.  4 ms batches restore full-rate parsing. */
+        /* Preserve USB submission order. Only drain pixel work at a field boundary. */
         int consumed_any = 0;
         for (;;) {
             u32 hslot = head_seq & (USB_NBUFS - 1U);
@@ -928,109 +960,25 @@ int c_main(int argc, char **argv) {
                 break;
             }
             head_seq++;
-            if (coal_len >= USB_COAL_TARGET)
-                goto process_coal;
-            continue;
-process_coal: ;
-            u32 cn = coal_len;
-            int publish_locked = 0;
-            int publish_snow = 0;
+            if (coal_len < USB_COAL_TARGET) continue;
+            win_bytes += coal_len;
+            total_bytes += coal_len;
+            full_consume(&stream, shm, (const i8 *)g_coal_buf, coal_len, freq_mhz,
+                         t_now.tv_sec, (head_seq % 64U) == 0U, 0);
             coal_len = 0U;
-            if (cn > 0U) {
-                win_bytes += cn;
-                total_bytes += cn;
-                fm_cvbs_push_phase_i8(&g_demod, (const i8 *)g_coal_buf, cn, demod_seq++);
-                if (g_demod.frames_completed != last_completed) {
-                    u32 dfields = g_demod.frames_completed - last_completed;
-                    fields_win += dfields;
-                    if (g_demod.hsync_locked) lock_win += dfields;
-                    last_completed = g_demod.frames_completed;
-                    if (g_demod.hsync_locked && g_demod.rows_last_field >= g_min_rows) {
-                        u32 now_pub = mono_us();
-                        if (demod_should_publish(&g_demod, now_pub)) {
-                            publish_locked = 1;
-                            g_good_last_pub_us = now_pub;
-                        } else {
-                            g_good_dropped++;
-                        }
-                    }
-                }
-                if (!publish_locked && !g_demod.hsync_locked &&
-                    (t_now.tv_sec - last_lock_sec) >= 6 &&
-                    (head_seq % 64U) == 0U && cn >= 256U) {
-                    render_unlocked_snow(g_canvas_px, (const i8 *)g_coal_buf, cn, snow_tick++);
-                    publish_snow = 1;
-                }
-            }
-            if (publish_locked) {
-                fm_cvbs_blit_640x360(&g_demod, g_canvas_px, ODJI_CANVAS_W);
-                odji_canvas_shm_publish_field(shm, 1U, freq_mhz,
-                                              (odji_i32)g_demod.est_snr_db, 0U,
-                                              g_demod.color_locked ? 100U : 80U,
-                                              g_canvas_px, g_demod.frames_completed,
-                                              mono_us(), field_epoch);
-                pub_frames++;
-                last_lock_sec = t_now.tv_sec;
-            } else if (publish_snow) {
-                odji_canvas_shm_publish_field(shm, 1U, freq_mhz,
-                                              (odji_i32)g_demod.est_snr_db, 0U,
-                                              10U, g_canvas_px,
-                                              g_demod.frames_completed,
-                                              mono_us(), field_epoch);
-            }
         }
-
         if (coal_len > 0U && (stop_req || empty_loops >= 16U)) {
-            u32 n = coal_len;
-            int publish_locked = 0;
-            int publish_snow = 0;
+            win_bytes += coal_len;
+            total_bytes += coal_len;
+            full_consume(&stream, shm, (const i8 *)g_coal_buf, coal_len, freq_mhz,
+                         t_now.tv_sec, (head_seq % 64U) == 0U, 0);
             coal_len = 0U;
-            win_bytes += n;
-            total_bytes += n;
-            fm_cvbs_push_phase_i8(&g_demod, (const i8 *)g_coal_buf, n, demod_seq++);
-            if (g_demod.frames_completed != last_completed) {
-                u32 dfields = g_demod.frames_completed - last_completed;
-                fields_win += dfields;
-                if (g_demod.hsync_locked) lock_win += dfields;
-                last_completed = g_demod.frames_completed;
-                if (g_demod.hsync_locked && g_demod.rows_last_field >= g_min_rows) {
-                    u32 now_pub = mono_us();
-                    if (demod_should_publish(&g_demod, now_pub)) {
-                        publish_locked = 1;
-                        g_good_last_pub_us = now_pub;
-                    } else {
-                        g_good_dropped++;
-                    }
-                }
-            }
-            if (!publish_locked && !g_demod.hsync_locked &&
-                (t_now.tv_sec - last_lock_sec) >= 6 && (head_seq % 64U) == 0U && n >= 256U) {
-                render_unlocked_snow(g_canvas_px, (const i8 *)g_coal_buf, n, snow_tick++);
-                publish_snow = 1;
-            }
-            if (publish_locked) {
-                fm_cvbs_blit_640x360(&g_demod, g_canvas_px, ODJI_CANVAS_W);
-                odji_canvas_shm_publish_field(shm, 1U, freq_mhz,
-                                              (odji_i32)g_demod.est_snr_db, 0U,
-                                              g_demod.color_locked ? 100U : 80U,
-                                              g_canvas_px, g_demod.frames_completed,
-                                              mono_us(), field_epoch);
-                pub_frames++;
-                last_lock_sec = t_now.tv_sec;
-            } else if (publish_snow) {
-                odji_canvas_shm_publish_field(shm, 1U, freq_mhz,
-                                              (odji_i32)g_demod.est_snr_db, 0U,
-                                              10U, g_canvas_px,
-                                              g_demod.frames_completed,
-                                              mono_us(), field_epoch);
-            }
         }
-
         if (!reaped_any && !consumed_any) {
             empty_loops++;
             if (empty_loops > 100U) { /* >20 ms gap between CMD_STREAM chunks -> reset line PLL */
                 fm_cvbs_reset_line(&g_demod);
-                demod_seq += 2U;
+                stream.seq += 2U;
                 empty_loops = 0U;
             }
             sc2(SYS_nanosleep, (i64)&idle_ts, 0);
@@ -1042,30 +990,30 @@ process_coal: ;
             i64 dt_ns = (t_now.tv_sec - t_last.tv_sec) * 1000000000LL +
                         (t_now.tv_nsec - t_last.tv_nsec);
             u64 dt_ms = (dt_ns > 1000000LL) ? (u64)(dt_ns / 1000000LL) : 1000ULL;
-            u32 kbps = (u32)(win_bytes / dt_ms);
-            u32 fps = pub_frames - last_pub_sec;
-            u32 lock_duty_pct = fields_win ? (lock_win * 100U) / fields_win : 0U;
-            last_pub_sec = pub_frames;
+            u32 kbps = g2_rate_kbytes(win_bytes, dt_ms);
+            u32 fps = g2_rate_fps(stream.published, last_pub_sec, dt_ms);
+            u32 lock_duty_pct = stream.fields ? (stream.locked * 100U) / stream.fields : 0U;
+            last_pub_sec = stream.published;
             win_bytes = 0U;
-            fields_win = 0U;
-            lock_win = 0U;
+            stream.fields = 0U;
+            stream.locked = 0U;
             t_last = t_now;
 
             poll_cmd_file(odji_dir, &g_demod, &freq_mhz, &stop_req);
             write_status_file(odji_dir, freq_mhz, g_demod.detected_std, fps, kbps,
                               g_demod.color_locked, g_demod.rows_last_field,
                               (i32)g_demod.est_snr_db, g_demod.hsync_locked,
-                              pub_frames, field_epoch, lock_duty_pct, &g_demod);
+                              stream.published, stream.epoch, lock_duty_pct, &g_demod);
 
             log_str("[pigeon_sdr] fps="); log_u32(fps);
-            log_str(" total="); log_u32(pub_frames);
+            log_str(" total="); log_u32(stream.published);
             log_str(" fields="); log_u32(g_demod.frames_completed);
             log_str(" lock_duty="); log_u32(lock_duty_pct);
             log_str(" kBps="); log_u32(kbps);
             log_str(" lock="); log_u32((u32)(g_demod.hsync_locked ? 1 : 0));
             log_str(" color="); log_u32((u32)(g_demod.color_locked ? 1 : 0));
             log_str(" rows="); log_u32(g_demod.rows_last_field);
-            log_str(" MB="); log_u32((u32)(total_bytes >> 20));
+            log_str(" MB="); log_u32((u32)(total_bytes / 1000000ULL));
             log_str("\n");
 
             if (bench_sec > 0U && (u32)(t_now.tv_sec - t_start.tv_sec) >= bench_sec) {

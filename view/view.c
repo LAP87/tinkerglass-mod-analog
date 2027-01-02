@@ -1065,6 +1065,11 @@ static void tone_read(void) {
 }
 
 int main(int argc, char **argv) {
+#if !TG_GAIN_PRESETS_AT
+    /* Pigeon has no Sparrow gain tables. Refuse even a direct legacy launch. */
+    fputs("analog_view: use analog_g2 on Goggles 2\n", stderr);
+    return 1;
+#endif
     logstamp_lines();
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
