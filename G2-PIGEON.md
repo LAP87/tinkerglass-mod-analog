@@ -16,6 +16,29 @@ The working host tools and full bench record live in OpenDJI branch
 `docs/guides/g2-analog.md` and
 `findings/sdr/g2-pigeon-analog-rx-and-display.md`.
 
+## Checking an existing session without starting the radio
+
+`tools/g2_observe.py` reads the G2 phase-I8 status and the tail of the VIDEO0
+strip log. It selects the verified G2 transport, needs no OpenDJI checkout and
+never launches or configures the receiver. Output goes to the host. Use one
+file per steady interval. The first check works with the transmitter off.
+
+```sh
+python3 tools/g2_observe.py observe --seconds 6 > baseline.jsonl
+python3 tools/g2_observe.py review baseline.jsonl --input-only
+python3 tools/g2_observe.py review steady.jsonl --freq 5658
+```
+
+For the last command, collect a separate steady video interval with the same
+observer and redirect it to `steady.jsonl`. The input check requires fresh
+status reports with positive phase throughput. Full review also checks
+horizontal lock duty (at least 95%), vertical sync, completed fields and
+publication within 10% of the 50 or 60 fields/s target. It compares completed
+strip fields with VIDEO0 commits in the same receiver epoch. These are bench
+screening thresholds. Missing logs are inconclusive. The counters cannot
+prove image content, panel visibility, a specific transmitter, color fidelity
+or end-to-end latency. Confirm motion and OSD on the physical display.
+
 ## Using G2 analog with Tinkerglass
 
 Before connecting the goggles, run `python3 tools/g2_host.py check --opendji /path/to/OpenDJI`
