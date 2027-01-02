@@ -172,9 +172,20 @@ configuration passes `--despiker neighbor` (wrapper default).
   a neutral-skip RGBA path.  Worker passes fuse step-1 cubic/linear comb with
   the NTSC line comb, cross-colour averaging, the 13-tap equalizer and
   plateau/RGBA conversion, with single-Newton `vrecpeq` reciprocals and a
-  one-reduction gamut legal/ceiling fast path; the display retains the
-  single-row luma + two-pass UV NEON NV12 scaler and per-row acquire fence.
-  Offline replay on the canonical phase-I8 fixture (`--despiker neighbor`)
+  one-reduction gamut legal/ceiling fast path. The display keeps the
+  row-buffered NEON NV12 scaler and per-row acquire fence but replaces 3x
+  nearest-neighbour luma replication with 3x centred triangle interpolation
+  (horizontal 5/8 centre + 3/8 neighbour, vertical 3/4 centre + 1/4
+  neighbour, convex `VRHADD` averages; UV stays baseline 2x2 nearest pair
+  expansion), writing the centre luma row directly and one vertical halo row
+  per band edge so rolling strips join continuously. Flat fields remain
+  bit-exact and the 3x grid/phase is unchanged; host qemu instruction count is
+  +6.36 % full-frame / +6.91 % strip band and synthetic display-scaling tests
+  improve multiburst luma PSNR 20.68->22.62 dB (SSIM 0.824->0.911), composite
+  23.67->24.75 dB, real-frame luma block-boundary gradient 6.94->1.71 (-75 %) horizontal /
+  2.69->1.10 (-59 %) vertical (edge width 3/3 -> 5/4 output px, slightly softer than
+  N3/G3's 4-tap cubic but with no ringing).  Offline replay on the canonical
+  phase-I8 fixture (`--despiker neighbor`)
   improves multiburst relative contrast from old v41
   `1.0/0.60/0.32/0.14/0.043/0.041` to
   `1.0/0.957/0.913/0.941/0.941/0.499`; staircase RGB is
@@ -199,21 +210,27 @@ configuration passes `--despiker neighbor` (wrapper default).
   blocked: charger mode, display off); optical glass-to-glass/tearing still
   requires external measurement.
   Live E3T measurements with two pixel workers (split 360, halo 52): daemon
-  threads ~22 % USB main, ~89 % worker 0, ~89 % worker 1, ~71 % raw demod;
-  display main ~18 % on CPU2 with in-place strip scaling. The display tracks
+  threads 22.5 % USB main (3.72 ms/field), 87.5 % worker 0 (14.49 ms/field),
+  88.7 % worker 1 (14.68 ms/field), 69.8 % raw demod (11.56 ms/field);
+  display main 20.8 % on CPU2 (3.42 ms/field, `scale_us` median 0.76 ms,
+  `avg_us` median 1.32 ms) with in-place strip scaling. The display tracks
   `fields_done` at 60 fields/s with `fields_incomplete=0`, `fail=0`,
-  `fps=60`, `locked=1`, `rows=240`; over the final 30 s soak daemon
-  `fields`/`published` stayed within one field (raw demod one field ahead of
-  publication, no drops), `good_dropped=0`, `free_wraps=0`,
-  `rejected_vsync=0`. Final canonical
+  `fps=60-61`, `locked=1`, `rows=240`; over the final 120 s soak (24 samples
+  over 131 s) daemon `fields`/`published` advanced 7,854 each (59.87/s) and
+  stayed within two fields (raw demod ahead of publication, no drops),
+  `good_dropped=0`, `free_wraps=0`, `rejected_vsync=0` for all samples.
+  Host suite 79 pass / 0 fail / 7 skipped, `tsc` clean, scalar/NEON display
+  paths byte-identical (`FAILS 0`). Final canonical
   `tg dev build --platform=zv900 --only=analog` artifacts: `analog_g2`
-  44,000 B SHA-256 `7962e913...` and `analog_g2_daemon` 209,456 B SHA-256
+  44,752 B SHA-256 `fe55ab79...` and `analog_g2_daemon` 209,456 B SHA-256
   `11349e17...`.
 - **Latency boundary.** The in-place strip path's measured software
-  ready-to-push latency is sub-millisecond; the offline strips-8 model gives
-  mean 15.09 / p95 21.83 / worst 24.49 ms at the measured 9.992 ms panel, but
-  optical glass-to-glass below 25 ms still requires synchronized high-speed
-  camera/photodiode measurements.
+  ready-to-push latency is sub-millisecond; with the measured display
+  band-age delta (+0.28-0.35 ms/band; display main 20.0 -> 20.8 %, `scale_us`
+  median 0.48 -> 0.76 ms) the offline strips-8 model is mean 15.34-15.44 /
+  p95 22.08-22.17 / worst 24.74-24.99 ms at the measured 9.992 ms panel
+  (0 rows >25 ms); optical glass-to-glass below 25 ms still requires
+  synchronized high-speed camera/photodiode measurements.
 
 ## Why the host step remains
 
