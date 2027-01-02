@@ -165,66 +165,138 @@ static inline void g2v_uv_bt709_sum(int sr, int sg, int sb,
     *cb = g2v_clamp_u8(u, 16, 240);
     *cr = g2v_clamp_u8(v, 16, 240);
 }
+
+/* 3x centred triangle interpolation, approximated with rounded-halving
+ * averages so flat fields stay bit-exact (hadd(c, c) == c):
+ *   - luma horizontal: 5/8 centre + 3/8 neighbour, three VRHADD averages;
+ *   - luma vertical:   3/4 centre + 1/4 neighbour, two VRHADD averages;
+ *   - chroma:          unchanged baseline 2x2 pair expansion (nearest 3x).
+ * The centre output sample/column/row remains the exact source value, so the
+ * 3x grid and phase match the previous nearest-neighbour path. */
+static inline uint8_t g2v_hadd_u8(uint8_t a, uint8_t b)
+{
+    return (uint8_t)(((unsigned)a + (unsigned)b + 1u) >> 1);
+}
+
+static inline uint8_t g2v_hblend38_u8(uint8_t cur, uint8_t nbr)
+{
+    uint8_t avg = g2v_hadd_u8(cur, nbr);
+    uint8_t o = g2v_hadd_u8(cur, avg);
+    return g2v_hadd_u8(o, avg);
+}
+
+static void g2v_scale_y_row_scalar(const uint32_t *s, uint8_t *row)
+{
+    uint8_t ytmp[ODJI_CANVAS_W];
+    for (uint32_t x = 0; x < ODJI_CANVAS_W; x++) {
+        uint32_t p = s[x];
+        ytmp[x] = g2v_y_bt709((int)((p >> 16) & 0xffu),
+                              (int)((p >> 8) & 0xffu),
+                              (int)(p & 0xffu));
+    }
+    for (uint32_t x = 0; x < ODJI_CANVAS_W; x++) {
+        uint8_t cur = ytmp[x];
+        uint8_t prev = ytmp[x ? x - 1u : 0u];
+        uint8_t next = ytmp[(x + 1u < ODJI_CANVAS_W) ? x + 1u
+                                                      : ODJI_CANVAS_W - 1u];
+        uint8_t left = g2v_hblend38_u8(cur, prev);
+        uint8_t right = g2v_hblend38_u8(cur, next);
+        row[3u * x] = left;
+        row[3u * x + 1u] = cur;
+        row[3u * x + 2u] = right;
+    }
+}
+
+static void g2v_scale_uv_row_scalar(const uint32_t *r0, const uint32_t *r1,
+                                    uint8_t *urow)
+{
+    uint8_t pairs[ODJI_CANVAS_W]; /* 320 interleaved U,V pairs */
+    for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 2u) {
+        uint32_t p00 = r0[x], p01 = r0[x + 1u];
+        uint32_t p10 = r1[x], p11 = r1[x + 1u];
+        int sr = (int)(((p00 >> 16) & 0xffu) + ((p01 >> 16) & 0xffu) +
+                       ((p10 >> 16) & 0xffu) + ((p11 >> 16) & 0xffu));
+        int sg = (int)(((p00 >>  8) & 0xffu) + ((p01 >>  8) & 0xffu) +
+                       ((p10 >>  8) & 0xffu) + ((p11 >>  8) & 0xffu));
+        int sb = (int)((p00 & 0xffu) + (p01 & 0xffu) +
+                       (p10 & 0xffu) + (p11 & 0xffu));
+        uint8_t cb, cr;
+        g2v_uv_bt709_sum(sr, sg, sb, &cb, &cr);
+        pairs[x] = cb;
+        pairs[x + 1u] = cr;
+    }
+    const uint32_t n = ODJI_CANVAS_W / 2u;
+    for (uint32_t c = 0; c < n; c++) {
+        uint32_t p = 2u * c;
+        uint8_t *d = urow + 6u * c;
+        d[0] = pairs[p];
+        d[1] = pairs[p + 1u];
+        d[2] = pairs[p];
+        d[3] = pairs[p + 1u];
+        d[4] = pairs[p];
+        d[5] = pairs[p + 1u];
+    }
+}
+
+/* Vertical luma blend: p = 3/4 a + 1/4 b, q = 1/4 a + 3/4 b. */
+static void g2v_vblend25_scalar(const uint8_t *a, const uint8_t *b,
+                                uint8_t *prow, uint8_t *qrow)
+{
+    for (uint32_t i = 0; i < G2V_OUT_W; i++) {
+        uint8_t avg = g2v_hadd_u8(a[i], b[i]);
+        prow[i] = g2v_hadd_u8(a[i], avg);
+        qrow[i] = g2v_hadd_u8(b[i], avg);
+    }
+}
+
+static void g2v_scale_luma_plane_scalar(const uint32_t *src, uint8_t *dy,
+                                        uint32_t ys, uint32_t y0, uint32_t y1)
+{
+    uint8_t rowA[G2V_OUT_W] __attribute__((aligned(64)));
+    uint8_t rowB[G2V_OUT_W] __attribute__((aligned(64)));
+    uint8_t *cur = rowA, *nxt = rowB;
+    g2v_scale_y_row_scalar(src + (size_t)y0 * ODJI_CANVAS_W, cur);
+    memcpy(dy + (size_t)(3u * y0 + 1u) * ys, cur, G2V_OUT_W);
+    if (y0 == 0u) {
+        memcpy(dy, cur, G2V_OUT_W);
+    } else {
+        g2v_scale_y_row_scalar(src + (size_t)(y0 - 1u) * ODJI_CANVAS_W, nxt);
+        g2v_vblend25_scalar(nxt, cur,
+                            dy + (size_t)(3u * y0 - 1u) * ys,
+                            dy + (size_t)(3u * y0) * ys);
+    }
+    for (uint32_t z = y0; z < y1; z++) {
+        uint8_t *prow = dy + (size_t)(3u * z + 2u) * ys;
+        if (z + 1u < ODJI_CANVAS_H) {
+            g2v_scale_y_row_scalar(src + (size_t)(z + 1u) * ODJI_CANVAS_W, nxt);
+            if (z + 1u < y1)
+                memcpy(dy + (size_t)(3u * (z + 1u) + 1u) * ys, nxt, G2V_OUT_W);
+            g2v_vblend25_scalar(cur, nxt, prow,
+                                dy + (size_t)(3u * z + 3u) * ys);
+        } else {
+            memcpy(prow, cur, G2V_OUT_W);
+        }
+        uint8_t *t = cur; cur = nxt; nxt = t;
+    }
+}
 #endif
 
 #if defined(__aarch64__)
-static inline uint8x8_t g2v_neon_y8(uint8x8x4_t p)
-{
-    /* vld4_u8 memory order is B,G,R,A on little-endian.
-     * BT.709 limited range: Y = 16 + (47R + 157G + 16B + 128) >> 8. */
-    const uint8x8_t kb = vdup_n_u8(16);
-    const uint8x8_t kg = vdup_n_u8(157);
-    const uint8x8_t kr = vdup_n_u8(47);
-    uint16x8_t a = vmlal_u8(vdupq_n_u16(128), p.val[0], kb);
-    a = vmlal_u8(a, p.val[1], kg);
-    a = vmlal_u8(a, p.val[2], kr);
-    uint16x8_t y = vaddq_u16(vdupq_n_u16(16), vshrq_n_u16(a, 8));
-    y = vminq_u16(vdupq_n_u16(235), vmaxq_u16(vdupq_n_u16(16), y));
-    return vqmovn_u16(y);
-}
-
-/* 8 input pixels from two rows -> 4 chroma pairs, each repeated 3x
- * horizontally (24 bytes: 16 + 8). */
-static inline void g2v_neon_uv4(uint8x8x4_t p0, uint8x8x4_t p1,
-                                uint8x16_t *out_lo, uint8x8_t *out_hi)
-{
-    uint16x8_t vb = vaddl_u8(p0.val[0], p1.val[0]);
-    uint16x8_t vg = vaddl_u8(p0.val[1], p1.val[1]);
-    uint16x8_t vr = vaddl_u8(p0.val[2], p1.val[2]);
-    uint16x4_t b4 = vpadd_u16(vget_low_u16(vb), vget_high_u16(vb));
-    uint16x4_t g4 = vpadd_u16(vget_low_u16(vg), vget_high_u16(vg));
-    uint16x4_t r4 = vpadd_u16(vget_low_u16(vr), vget_high_u16(vr));
-    int32x4_t bs = vreinterpretq_s32_u32(vmovl_u16(b4));
-    int32x4_t gs = vreinterpretq_s32_u32(vmovl_u16(g4));
-    int32x4_t rs = vreinterpretq_s32_u32(vmovl_u16(r4));
-    int32x4_t base = vdupq_n_s32(131584);
-    int32x4_t u = vmlaq_n_s32(vmlsq_n_s32(vmlsq_n_s32(base, rs, 26), gs, 86), bs, 112);
-    int32x4_t v = vmlsq_n_s32(vmlsq_n_s32(vmlaq_n_s32(base, rs, 112), gs, 102), bs, 10);
-    u = vminq_s32(vdupq_n_s32(240), vmaxq_s32(vdupq_n_s32(16), vshrq_n_s32(u, 10)));
-    v = vminq_s32(vdupq_n_s32(240), vmaxq_s32(vdupq_n_s32(16), vshrq_n_s32(v, 10)));
-    int16x4_t u16 = vqmovn_s32(u);
-    int16x4_t v16 = vqmovn_s32(v);
-    uint8x8_t uv8 = vqmovun_s16(vcombine_s16(u16, v16)); /* [u0..u3,v0..v3] */
-    uint8x8x2_t z = vzip_u8(uv8, vext_u8(uv8, uv8, 4));
-    uint8x8_t pairs = z.val[0]; /* [u0,v0,u1,v1,u2,v2,u3,v3] */
-    uint8x16_t tbl = vcombine_u8(pairs, pairs);
-    static const uint8_t idx_lo[16] = {
-        0, 1, 0, 1, 0, 1, 2, 3, 2, 3, 2, 3, 4, 5, 4, 5
-    };
-    static const uint8_t idx_hi[8] = { 4, 5, 6, 7, 6, 7, 6, 7 };
-    *out_lo = vqtbl1q_u8(tbl, vld1q_u8(idx_lo));
-    *out_hi = vqtbl1_u8(tbl, vld1_u8(idx_hi));
-}
+static void g2v_scale_wide_rows(uint8_t *dy, uint8_t *duv, uint32_t ys,
+                                uint32_t us, const uint32_t *src,
+                                uint32_t row0, uint32_t row1);
 #endif
 
 /* 640x360 ARGB (0x00RRGGBB) -> 1920x1080 NV12, BT.709 limited range.
  * The canvas already holds the NTSC 240-row or PAL 288-row field resampled
  * to 360 rows by fm_cvbs_blit_640x360, so every canvas row is active.
- * Rows are generated in registers and written once to VIDEO0; there is no
- * read-back from the destination (uncached ION) buffer. */
-/* Scale canvas rows [row0, row1) to NV12.  Bounds are expanded to complete
- * 2-row chroma pairs so a strip boundary can never split a UV pair; luma and
- * chroma output rows outside the expanded range are left untouched. */
+ * Scale canvas rows [row0, row1) to NV12 with 3x centred triangle luma
+ * interpolation (horizontal 5/8-3/8, vertical 3/4-1/4) and baseline nearest
+ * chroma pair expansion.  Bounds are expanded to complete 2-row chroma pairs
+ * so a strip boundary can never split a UV pair.  Luma writes one halo row
+ * above/below the requested range for continuous rolling-strip joins; UV
+ * output rows outside the expanded range are left untouched.
+ */
 void g2v_scale_3x_nv12_rows(uint8_t *dst_y, uint8_t *dst_uv,
                             uint32_t y_stride, uint32_t uv_stride,
                             const uint32_t *src,
@@ -240,100 +312,18 @@ void g2v_scale_3x_nv12_rows(uint8_t *dst_y, uint8_t *dst_uv,
     if (row1 > ODJI_CANVAS_H) row1 = ODJI_CANVAS_H;
 
 #if defined(__aarch64__)
-    /* Fused row-pair pass: each 640x360 ARGB source row is read once for both
-     * its 3x replicated luma and the averaged UV row pair (half the source
-     * bandwidth of separate Y/UV passes). */
-    for (uint32_t y = row0; y < row1; y += 2) {
-        const uint8_t *s0 = (const uint8_t *)(src + (size_t)y * ODJI_CANVAS_W);
-        const uint8_t *s1 = (const uint8_t *)(src + (size_t)(y + 1u) * ODJI_CANVAS_W);
-        uint8_t *d0 = dst_y + (size_t)(y * 3u) * y_stride;
-        uint8_t *d1 = d0 + y_stride;
-        uint8_t *d2 = d1 + y_stride;
-        uint8_t *d3 = d2 + y_stride;
-        uint8_t *d4 = d3 + y_stride;
-        uint8_t *d5 = d4 + y_stride;
-        size_t uv_row = (size_t)(y / 2u) * 3u;
-        uint8_t *u0 = dst_uv + uv_row * uv_stride;
-        uint8_t *u1 = u0 + uv_stride;
-        uint8_t *u2 = u1 + uv_stride;
-        for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 8) {
-            uint8x8x4_t p0 = vld4_u8(s0 + (size_t)x * 4u);
-            uint8x8x4_t p1 = vld4_u8(s1 + (size_t)x * 4u);
-            uint8x8_t l0 = g2v_neon_y8(p0);
-            uint8x8_t l1 = g2v_neon_y8(p1);
-            uint8x8x3_t t0 = {{ l0, l0, l0 }};
-            uint8x8x3_t t1 = {{ l1, l1, l1 }};
-            size_t dx = (size_t)x * 3u;
-            vst3_u8(d0 + dx, t0);
-            vst3_u8(d1 + dx, t0);
-            vst3_u8(d2 + dx, t0);
-            vst3_u8(d3 + dx, t1);
-            vst3_u8(d4 + dx, t1);
-            vst3_u8(d5 + dx, t1);
-            uint8x16_t lo;
-            uint8x8_t hi;
-            g2v_neon_uv4(p0, p1, &lo, &hi);
-            size_t off = (size_t)x * 3u;
-            vst1q_u8(u0 + off, lo);
-            vst1_u8(u0 + off + 16u, hi);
-            vst1q_u8(u1 + off, lo);
-            vst1_u8(u1 + off + 16u, hi);
-            vst1q_u8(u2 + off, lo);
-            vst1_u8(u2 + off + 16u, hi);
-        }
-    }
+    g2v_scale_wide_rows(dst_y, dst_uv, y_stride, uv_stride, src, row0, row1);
 #else
-    for (uint32_t y = row0; y < row1; y += 2) {
+    g2v_scale_luma_plane_scalar(src, dst_y, y_stride, row0, row1);
+    uint8_t urow[G2V_OUT_W] __attribute__((aligned(64)));
+    for (uint32_t y = row0; y < row1; y += 2u) {
         const uint32_t *r0 = src + (size_t)y * ODJI_CANVAS_W;
-        const uint32_t *r1 = src + (size_t)(y + 1u) * ODJI_CANVAS_W;
-        uint8_t *d0 = dst_y + (size_t)(y * 3u) * y_stride;
-        uint8_t *d1 = d0 + y_stride;
-        uint8_t *d2 = d1 + y_stride;
-        uint8_t *d3 = d2 + y_stride;
-        uint8_t *d4 = d3 + y_stride;
-        uint8_t *d5 = d4 + y_stride;
-        size_t uv_row = (size_t)(y / 2u) * 3u;
-        uint8_t *u0 = dst_uv + uv_row * uv_stride;
-        uint8_t *u1 = u0 + uv_stride;
-        uint8_t *u2 = u1 + uv_stride;
-        for (uint32_t x = 0; x < ODJI_CANVAS_W; x++) {
-            uint32_t p0 = r0[x];
-            uint8_t l0 = g2v_y_bt709((int)((p0 >> 16) & 0xffu),
-                                     (int)((p0 >> 8) & 0xffu),
-                                     (int)(p0 & 0xffu));
-            size_t dx = (size_t)x * 3u;
-            d0[dx] = d0[dx + 1u] = d0[dx + 2u] = l0;
-            d1[dx] = d1[dx + 1u] = d1[dx + 2u] = l0;
-            d2[dx] = d2[dx + 1u] = d2[dx + 2u] = l0;
-            uint32_t p1 = r1[x];
-            uint8_t l1 = g2v_y_bt709((int)((p1 >> 16) & 0xffu),
-                                     (int)((p1 >> 8) & 0xffu),
-                                     (int)(p1 & 0xffu));
-            d3[dx] = d3[dx + 1u] = d3[dx + 2u] = l1;
-            d4[dx] = d4[dx + 1u] = d4[dx + 2u] = l1;
-            d5[dx] = d5[dx + 1u] = d5[dx + 2u] = l1;
-        }
-        for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 2) {
-            uint32_t p00 = r0[x], p01 = r0[x + 1u];
-            uint32_t p10 = r1[x], p11 = r1[x + 1u];
-            int sr = (int)(((p00 >> 16) & 0xffu) + ((p01 >> 16) & 0xffu) +
-                           ((p10 >> 16) & 0xffu) + ((p11 >> 16) & 0xffu));
-            int sg = (int)(((p00 >>  8) & 0xffu) + ((p01 >>  8) & 0xffu) +
-                           ((p10 >>  8) & 0xffu) + ((p11 >>  8) & 0xffu));
-            int sb = (int)((p00 & 0xffu) + (p01 & 0xffu) +
-                           (p10 & 0xffu) + (p11 & 0xffu));
-            uint8_t cb, cr;
-            g2v_uv_bt709_sum(sr, sg, sb, &cb, &cr);
-            size_t off = (size_t)x * 3u;
-            for (int k = 0; k < 3; k++) {
-                u0[off + 2u * (size_t)k]      = cb;
-                u0[off + 2u * (size_t)k + 1u] = cr;
-                u1[off + 2u * (size_t)k]      = cb;
-                u1[off + 2u * (size_t)k + 1u] = cr;
-                u2[off + 2u * (size_t)k]      = cb;
-                u2[off + 2u * (size_t)k + 1u] = cr;
-            }
-        }
+        const uint32_t *r1 = r0 + ODJI_CANVAS_W;
+        g2v_scale_uv_row_scalar(r0, r1, urow);
+        uint8_t *d = dst_uv + (size_t)(y / 2u) * 3u * uv_stride;
+        memcpy(d, urow, G2V_OUT_W);
+        memcpy(d + uv_stride, urow, G2V_OUT_W);
+        memcpy(d + 2u * uv_stride, urow, G2V_OUT_W);
     }
 #endif
 }
@@ -347,19 +337,6 @@ void g2v_scale_3x_nv12(uint8_t *dst_y, uint8_t *dst_uv,
 }
 
 #if defined(__aarch64__)
-/* The BT.709 luma coefficients sum to 220. The unsigned product sum is
- * at most 56100, so rounding and adding 16 already gives [16,235]. */
-static inline uint8x16_t g2v_y16(uint8x16x4_t p)
-{
-    uint16x8_t lo = vmull_u8(vget_low_u8(p.val[0]), vdup_n_u8(16));
-    uint16x8_t hi = vmull_high_u8(p.val[0], vdupq_n_u8(16));
-    lo = vmlal_u8(lo, vget_low_u8(p.val[1]), vdup_n_u8(157));
-    hi = vmlal_high_u8(hi, p.val[1], vdupq_n_u8(157));
-    lo = vmlal_u8(lo, vget_low_u8(p.val[2]), vdup_n_u8(47));
-    hi = vmlal_high_u8(hi, p.val[2], vdupq_n_u8(47));
-    return vaddq_u8(vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8), vdupq_n_u8(16));
-}
-
 /* Divide the even chroma coefficients by two. Each side is <= 56*1020
  * before subtraction. UHSUB halves the widened difference before narrowing,
  * so its signed result fits [-28560,28560]. Rounding after that floor gives
@@ -370,23 +347,8 @@ static inline uint8x8_t g2v_chroma8(uint16x8_t pos, uint16x8_t neg)
     return vadd_u8(vreinterpret_u8_s8(vrshrn_n_s16(half, 8)), vdup_n_u8(128));
 }
 
-static inline void g2v_store_rows(uint8_t *dst, uint32_t stride,
-                                  uint8x16_t pixels, const uint8_t idx[48])
-{
-    uint8x16x3_t row = {{
-        vqtbl1q_u8(pixels, vld1q_u8(idx)),
-        vqtbl1q_u8(pixels, vld1q_u8(idx + 16)),
-        vqtbl1q_u8(pixels, vld1q_u8(idx + 32))
-    }};
-    vst1q_u8_x3(dst, row);
-    vst1q_u8_x3(dst + stride, row);
-    vst1q_u8_x3(dst + 2u * stride, row);
-}
-
-/* Wide NV12 path. Process 16 pixels from each row per iteration.
- * The UV lookup interleaves [U0..7,V0..7] and repeats each pair three times.
- * Every store covers 48 visible bytes. Never read or overwrite ION padding.
- * row0/row1 use the same pair expansion as g2v_scale_3x_nv12_rows(). */
+/* The BT.709 luma coefficients sum to 220. The unsigned product sum is
+ * at most 56100, so rounding and adding 16 already gives [16,235]. */
 static inline uint8x16_t g2v_y16_bgr(uint8x16_t b, uint8x16_t g, uint8x16_t r)
 {
     uint16x8_t lo = vmull_u8(vget_low_u8(b), vdup_n_u8(16));
@@ -431,13 +393,134 @@ static inline void g2v_copy3_rows(uint8_t *d, uint32_t stride,
     memcpy(d + 2u * stride, row, bytes);
 }
 
-/* Wide NV12 path.  Luma is computed one source row at a time into a small
- * row buffer, then copied to the three replicated output rows.  UV is
- * computed from two sequential row passes using a 16-bit horizontal-pair
- * scratch buffer, then expanded into a row buffer and copied three times.
- * This avoids interleaving several 2048-stride output streams in one inner
- * loop (which thrashes the Cortex-A55 store path) and avoids the slow LD4
- * deinterleave.  Output is bit-identical to the old vld4 path. */
+static inline void g2v_copy1_row(uint8_t *d, const uint8_t *row, uint32_t bytes)
+{
+    memcpy(d, row, bytes);
+}
+
+static const uint8_t g2v_uvi[48] = {
+    0,8,0,8,0,8, 1,9,1,9,1,9, 2,10,2,10,2,10, 3,11,3,11,3,11,
+    4,12,4,12,4,12, 5,13,5,13,5,13, 6,14,6,14,6,14, 7,15,7,15,7,15
+};
+
+/* 5/8 centre + 3/8 neighbour using three rounding-halving (VRHADD) averages. */
+static inline uint8x16_t g2v_hblend38_16(uint8x16_t cur, uint8x16_t nbr)
+{
+    uint8x16_t avg = vrhaddq_u8(cur, nbr);
+    uint8x16_t o = vrhaddq_u8(cur, avg);
+    return vrhaddq_u8(o, avg);
+}
+
+static inline uint8x16_t g2v_conv_y16(const uint32_t *s)
+{
+    uint8x16_t b, g, r;
+    g2v_deint16(s, &b, &g, &r);
+    return g2v_y16_bgr(b, g, r);
+}
+
+/* One source row -> 1920-byte horizontally interpolated luma row.  Also
+ * writes the centre output row directly, avoiding a separate 1920-byte copy;
+ * the stack row buffer is used for the vertical 3/4-1/4 blends with its two
+ * neighbours. */
+static inline void g2v_scale_y_row_neon_out(const uint32_t *s, uint8_t *row,
+                                            uint8_t *out)
+{
+    uint8x16_t cur = g2v_conv_y16(s);
+    uint8x16_t prev = vdupq_n_u8(vgetq_lane_u8(cur, 0));
+    for (uint32_t x = 0; x < ODJI_CANVAS_W - 16u; x += 16u) {
+        uint8x16_t nxt = g2v_conv_y16(s + x + 16u);
+        uint8x16_t leftn = vextq_u8(prev, cur, 15);
+        uint8x16_t rightn = vextq_u8(cur, nxt, 1);
+        uint8x16_t left = g2v_hblend38_16(cur, leftn);
+        uint8x16_t right = g2v_hblend38_16(cur, rightn);
+        uint8x16x3_t o = {{ left, cur, right }};
+        vst3q_u8(row + 3u * x, o);
+        vst3q_u8(out + 3u * x, o);
+        prev = cur;
+        cur = nxt;
+    }
+    {
+        uint32_t x = ODJI_CANVAS_W - 16u;
+        uint8x16_t nxt = vdupq_n_u8(vgetq_lane_u8(cur, 15));
+        uint8x16_t leftn = vextq_u8(prev, cur, 15);
+        uint8x16_t rightn = vextq_u8(cur, nxt, 1);
+        uint8x16_t left = g2v_hblend38_16(cur, leftn);
+        uint8x16_t right = g2v_hblend38_16(cur, rightn);
+        uint8x16x3_t o = {{ left, cur, right }};
+        vst3q_u8(row + 3u * x, o);
+        vst3q_u8(out + 3u * x, o);
+    }
+}
+
+/* One source row -> 1920-byte horizontally interpolated luma row. */
+static inline void g2v_scale_y_row_neon(const uint32_t *s, uint8_t *row)
+{
+    uint8x16_t cur = g2v_conv_y16(s);
+    uint8x16_t prev = vdupq_n_u8(vgetq_lane_u8(cur, 0));
+    for (uint32_t x = 0; x < ODJI_CANVAS_W - 16u; x += 16u) {
+        uint8x16_t nxt = g2v_conv_y16(s + x + 16u);
+        uint8x16_t leftn = vextq_u8(prev, cur, 15);
+        uint8x16_t rightn = vextq_u8(cur, nxt, 1);
+        uint8x16_t left = g2v_hblend38_16(cur, leftn);
+        uint8x16_t right = g2v_hblend38_16(cur, rightn);
+        uint8x16x3_t o = {{ left, cur, right }};
+        vst3q_u8(row + 3u * x, o);
+        prev = cur;
+        cur = nxt;
+    }
+    {
+        uint32_t x = ODJI_CANVAS_W - 16u;
+        uint8x16_t nxt = vdupq_n_u8(vgetq_lane_u8(cur, 15));
+        uint8x16_t leftn = vextq_u8(prev, cur, 15);
+        uint8x16_t rightn = vextq_u8(cur, nxt, 1);
+        uint8x16_t left = g2v_hblend38_16(cur, leftn);
+        uint8x16_t right = g2v_hblend38_16(cur, rightn);
+        uint8x16x3_t o = {{ left, cur, right }};
+        vst3q_u8(row + 3u * x, o);
+    }
+}
+
+/* Vertical luma blend: prow = 3/4 a + 1/4 b, qrow = 1/4 a + 3/4 b.
+ * 64 bytes (one cache line) of each row are written contiguously per step so
+ * both uncached destination row streams stay write-combining friendly. */
+static inline void g2v_vblend25_neon(const uint8_t *a, const uint8_t *b,
+                                     uint8_t *prow, uint8_t *qrow)
+{
+    _Static_assert(G2V_OUT_W % 64u == 0u, "blend width");
+    for (uint32_t i = 0; i < G2V_OUT_W; i += 64u) {
+        uint8x16x2_t va0 = vld1q_u8_x2(a + i);
+        uint8x16x2_t va1 = vld1q_u8_x2(a + i + 32u);
+        uint8x16x2_t vb0 = vld1q_u8_x2(b + i);
+        uint8x16x2_t vb1 = vld1q_u8_x2(b + i + 32u);
+        uint8x16_t avg0 = vrhaddq_u8(va0.val[0], vb0.val[0]);
+        uint8x16_t avg1 = vrhaddq_u8(va0.val[1], vb0.val[1]);
+        uint8x16_t avg2 = vrhaddq_u8(va1.val[0], vb1.val[0]);
+        uint8x16_t avg3 = vrhaddq_u8(va1.val[1], vb1.val[1]);
+        uint8x16x2_t p0 = {{
+            vrhaddq_u8(va0.val[0], avg0), vrhaddq_u8(va0.val[1], avg1)
+        }};
+        uint8x16x2_t p1 = {{
+            vrhaddq_u8(va1.val[0], avg2), vrhaddq_u8(va1.val[1], avg3)
+        }};
+        vst1q_u8_x2(prow + i, p0);
+        vst1q_u8_x2(prow + i + 32u, p1);
+        uint8x16x2_t q0 = {{
+            vrhaddq_u8(vb0.val[0], avg0), vrhaddq_u8(vb0.val[1], avg1)
+        }};
+        uint8x16x2_t q1 = {{
+            vrhaddq_u8(vb1.val[0], avg2), vrhaddq_u8(vb1.val[1], avg3)
+        }};
+        vst1q_u8_x2(qrow + i, q0);
+        vst1q_u8_x2(qrow + i + 32u, q1);
+    }
+}
+
+/* Wide NV12 path: row-buffered NEON luma conversion with 3x centred triangle
+ * interpolation and fused centre-row store, plus baseline 2-row chroma pair
+ * expansion.  Vertical luma blends read one row outside the dirty range and
+ * write one halo output row above/below it so adjacent rolling-strip bands
+ * join continuously; all stores stay within the visible 1920 columns and
+ * never touch the 2048-byte ION row padding. */
 static void g2v_scale_wide_rows(uint8_t *dy, uint8_t *duv, uint32_t ys,
                                 uint32_t us, const uint32_t *src,
                                 uint32_t row0, uint32_t row1)
@@ -450,30 +533,38 @@ static void g2v_scale_wide_rows(uint8_t *dy, uint8_t *duv, uint32_t ys,
     row0 &= ~1u;
     row1 = (row1 + 1u) & ~1u;
     if (row1 > ODJI_CANVAS_H) row1 = ODJI_CANVAS_H;
-    static const uint8_t yi[48] = {
-        0,0,0, 1,1,1, 2,2,2, 3,3,3, 4,4,4, 5,5,5, 6,6,6, 7,7,7,
-        8,8,8, 9,9,9, 10,10,10, 11,11,11, 12,12,12, 13,13,13, 14,14,14, 15,15,15
-    };
-    static const uint8_t uvi[48] = {
-        0,8,0,8,0,8, 1,9,1,9,1,9, 2,10,2,10,2,10, 3,11,3,11,3,11,
-        4,12,4,12,4,12,5,13,5,13,5,13, 6,14,6,14,6,14, 7,15,7,15,7,15
-    };
     _Static_assert(ODJI_CANVAS_W % 16 == 0 && ODJI_CANVAS_H % 2 == 0, "row geometry");
-    uint8_t row[G2V_OUT_W] __attribute__((aligned(64)));
-    for (uint32_t y = row0; y < row1; y++) {
-        const uint32_t *s = src + (size_t)y * ODJI_CANVAS_W;
-        for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 16u) {
-            uint8x16_t b, g, r;
-            g2v_deint16(s + x, &b, &g, &r);
-            uint8x16_t o0, o1, o2;
-            g2v_expand48(g2v_y16_bgr(b, g, r), &o0, &o1, &o2, yi);
-            uint8_t *d = row + 3u * x;
-            vst1q_u8(d, o0);
-            vst1q_u8(d + 16, o1);
-            vst1q_u8(d + 32, o2);
-        }
-        g2v_copy3_rows(dy + (size_t)y * 3u * ys, ys, row, G2V_OUT_W);
+
+    uint8_t rowA[G2V_OUT_W] __attribute__((aligned(64)));
+    uint8_t rowB[G2V_OUT_W] __attribute__((aligned(64)));
+    uint8_t *cur = rowA, *nxt = rowB;
+    g2v_scale_y_row_neon_out(src + (size_t)row0 * ODJI_CANVAS_W, cur,
+                             dy + (size_t)(3u * row0 + 1u) * ys);
+    if (row0 == 0u) {
+        g2v_copy1_row(dy, cur, G2V_OUT_W);
+    } else {
+        g2v_scale_y_row_neon(src + (size_t)(row0 - 1u) * ODJI_CANVAS_W, nxt);
+        g2v_vblend25_neon(nxt, cur,
+                          dy + (size_t)(3u * row0 - 1u) * ys,
+                          dy + (size_t)(3u * row0) * ys);
     }
+    for (uint32_t z = row0; z < row1; z++) {
+        uint8_t *prow = dy + (size_t)(3u * z + 2u) * ys;
+        if (z + 1u < ODJI_CANVAS_H) {
+            if (z + 1u < row1)
+                g2v_scale_y_row_neon_out(src + (size_t)(z + 1u) * ODJI_CANVAS_W,
+                                         nxt,
+                                         dy + (size_t)(3u * (z + 1u) + 1u) * ys);
+            else
+                g2v_scale_y_row_neon(src + (size_t)(z + 1u) * ODJI_CANVAS_W, nxt);
+            uint8_t *qrow = dy + (size_t)(3u * z + 3u) * ys;
+            g2v_vblend25_neon(cur, nxt, prow, qrow);
+        } else {
+            g2v_copy1_row(prow, cur, G2V_OUT_W);
+        }
+        uint8_t *t = cur; cur = nxt; nxt = t;
+    }
+
     uint8_t urow[G2V_OUT_W] __attribute__((aligned(64)));
     uint16x8_t hb[ODJI_CANVAS_W / 16u];
     uint16x8_t hg[ODJI_CANVAS_W / 16u];
@@ -499,7 +590,7 @@ static void g2v_scale_wide_rows(uint8_t *dy, uint8_t *duv, uint32_t ys,
             uint8x8_t v = g2v_chroma8(vmulq_n_u16(sr2, 56),
                                       vmlaq_n_u16(vmulq_n_u16(sb2, 5), sg2, 51));
             uint8x16_t o0, o1, o2;
-            g2v_expand48(vcombine_u8(u, v), &o0, &o1, &o2, uvi);
+            g2v_expand48(vcombine_u8(u, v), &o0, &o1, &o2, g2v_uvi);
             uint8_t *d = urow + 3u * x;
             vst1q_u8(d, o0);
             vst1q_u8(d + 16, o1);

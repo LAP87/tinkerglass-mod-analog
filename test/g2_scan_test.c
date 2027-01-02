@@ -4,6 +4,10 @@
 
 int main(void)
 {
+    assert(g2v_pair_busy(50, 171));
+    assert(!g2v_pair_busy(50, 170));
+    assert(g2v_pair_busy(50, 434));
+    assert(!g2v_pair_busy(50, 435));
     const uint64_t v = (1ULL << 32) - 500;
     assert(g2v_scan_row(v, 0, 9992) == -1);
     assert(g2v_scan_row(v, v, 0) == -1);
@@ -25,7 +29,7 @@ int main(void)
                 assert(end <= 180 && end-k <= 8);
                 for (; k < end; ++k) {
                     assert(shown[k] != desired[k]);
-                    assert(scan < 0 || (int)(k*6)+5 < scan-128 || (int)(k*6) > scan+128);
+                    assert(scan < 0 || (int)(k*6)+6 < scan-128 || (int)(k*6)-1 > scan+128);
                     shown[k] = desired[k];
                 }
             }
