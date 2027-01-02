@@ -42,39 +42,45 @@ def run(argv: list[str], *, check: bool = True, capture: bool = False) -> subpro
     return proc
 
 
+def verify_g2(adb: list[str]) -> bool:
+    p = run(adb + ["shell", "getprop", "ro.product.device"], check=False, capture=True)
+    return p.returncode == 0 and (p.stdout or "").strip() == "e3t_zv900"
+
+
 def adb_prefix(args: argparse.Namespace) -> list[str]:
-    if args.transport:
-        return ["adb", "-t", str(args.transport)]
-    if args.serial:
-        return ["adb", "-s", args.serial]
-    # Match OpenDJI's G2 selection: the G2 and other DJI units can share a
-    # serial string, so prefer the unique e3t_zv900 transport_id.
+    # A G3 can share the G2 serial. Pin the verified transport for every step.
+    if args.serial and args.transport:
+        die("select a serial or a transport, not both")
     try:
         out = run(["adb", "devices", "-l"], capture=True).stdout
     except FileNotFoundError:
         die("adb not found in PATH")
-    tids = []
+    matches = []
     for line in out.splitlines():
-        if "transport_id:" not in line:
+        tokens = line.split()
+        if len(tokens) < 3 or tokens[1] != "device":
             continue
-        tid = line.rsplit("transport_id:", 1)[1].split()[0]
-        dev = "" if " e3t_zv900" not in line else "e3t_zv900"
-        if not dev:
-            p = run(["adb", "-t", tid, "shell", "getprop", "ro.product.device"], check=False, capture=True)
-            dev = (p.stdout or "").strip()
-        if dev == "e3t_zv900":
-            tids.append(tid)
-    if len(tids) != 1:
-        die("could not resolve a unique e3t_zv900 ADB transport; pass --transport <id> or --serial <serial>")
-    return ["adb", "-t", tids[0]]
+        if args.serial and tokens[0] != args.serial:
+            continue
+        tid = next((t.partition(":")[2] for t in tokens if t.startswith("transport_id:")), "")
+        if not tid.isdecimal() or (args.transport and tid != str(args.transport)):
+            continue
+        adb = ["adb", "-t", tid]
+        if verify_g2(adb):
+            matches.append(adb)
+    if len(matches) != 1:
+        die("expected one connected e3t_zv900, select the G2 with --transport")
+    return matches[0]
 
 
 def write_analog_conf(args: argparse.Namespace, adb: list[str], freq: int, std: str) -> None:
     """Merge freq_mhz/standard into the mod's analog.conf without touching tuning keys."""
+    if not verify_g2(adb):
+        die("G2 disconnected before config access")
     remote = ANALOG_CONF
     vals: dict[str, str] = {}
     order: list[str] = []
-    p = run(adb + ["shell", f"cat {shlex.quote(remote)} 2>/dev/null || true"], check=False, capture=True)
+    p = run(adb + ["shell", f"if [ -f {shlex.quote(remote)} ]; then cat {shlex.quote(remote)}; fi"], capture=True)
     for line in (p.stdout or "").splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
@@ -93,6 +99,8 @@ def write_analog_conf(args: argparse.Namespace, adb: list[str], freq: int, std: 
         local = Path(td) / "analog.conf"
         local.write_text(body)
         tmp_remote = f"{ANALOG_DIR}/.analog.conf.new"
+        if not verify_g2(adb):
+            die("G2 disconnected before config upload")
         run(adb + ["push", str(local), tmp_remote])
         run(adb + ["shell", f"mv {shlex.quote(tmp_remote)} {shlex.quote(remote)}"])
     print(f"[g2_host] wrote {remote}: freq_mhz={freq} standard={std}")
@@ -133,7 +141,16 @@ def opendji_launcher(args: argparse.Namespace) -> Path:
                 break
     if root is None or not (root / "sdr" / "g2_analog_start.sh").is_file():
         die("OpenDJI checkout not found; pass --opendji <OpenDJI path> or set ODJI_HOME")
-    return root / "sdr" / "g2_analog_start.sh"
+    launcher = root / "sdr" / "g2_analog_start.sh"
+    if not os.access(launcher, os.X_OK):
+        die("OpenDJI launcher is not executable")
+    # Check the interface before starting ADB or modifying an existing config.
+    script = launcher.read_text()
+    required = ["--transport", "--pigeon-only", "--phase-i8", "--strips"]
+    missing = [opt for opt in required if opt not in script]
+    if missing:
+        die("incompatible OpenDJI companion, missing " + ", ".join(missing))
+    return launcher
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -158,10 +175,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             argv += ["--rf-edge", str(args.rf_edge), "--rf-edge-level", str(args.rf_edge_level)]
     if args.rf_nvram_file:
         argv += ["--rf-nvram-file", str(Path(args.rf_nvram_file).expanduser().resolve())]
-    if args.transport:
-        argv += ["--transport", str(args.transport)]
-    elif args.serial:
-        argv += ["--serial", args.serial]
+    argv += ["--transport", adb[-1]]
     # The validated G2 image pins the CP/X164 5.8 GHz search lists together
     # with the fixed frequency; --no-lock-5g8-search keeps the stock sweep for
     # bench triage only.
@@ -173,7 +187,9 @@ def cmd_start(args: argparse.Namespace) -> int:
         argv += ["--key-hex", args.key_hex]
     if args.ogs_path:
         argv += ["--ogs-path", str(Path(args.ogs_path).expanduser().resolve())]
-    print("[g2_host] running", " ".join(shlex.quote(a) for a in argv))
+    print("[g2_host] running companion for verified Goggles 2")
+    if not verify_g2(adb):
+        die("G2 disconnected before companion launch")
     rc = subprocess.call(argv)
     if rc == 0:
         print("[g2_host] Pigeon stream started. Open Analog FPV on the goggles"
@@ -183,28 +199,29 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 def cmd_stop(args: argparse.Namespace) -> int:
     launcher = opendji_launcher(args)
+    adb = adb_prefix(args)
     argv = [str(launcher), "--pigeon-only", "--stop"]
-    if args.transport:
-        argv += ["--transport", str(args.transport)]
-    elif args.serial:
-        argv += ["--serial", args.serial]
-    print("[g2_host] running", " ".join(shlex.quote(a) for a in argv))
+    argv += ["--transport", adb[-1]]
+    print("[g2_host] running companion for verified Goggles 2")
+    if not verify_g2(adb):
+        die("G2 disconnected before companion launch")
     return subprocess.call(argv)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    launcher = opendji_launcher(args)
     adb = adb_prefix(args)
     p = run(adb + ["shell", f"cat {shlex.quote(ANALOG_CONF)} 2>/dev/null; echo ---; "
                              "cat /tmp/tinkerglass-analog/analog.status 2>/dev/null | "
-                             "grep -E '^(fps|fields|published|gap_len_held|gap_unavailable|gap_stat|ring_ms_max)=' || true"],
+                             "grep -E '^(freq_mhz|std|fps|mbps|fields|published|status_mono_ms|locked|color|"
+                             "rows|rows_held|rows_interp|snr_db|vsync_gap|lock_duty_pct|gap_len_held|"
+                             "gap_unavailable|gap_stat|ring_ms_max)=' || true"],
             check=False, capture=True)
     print(p.stdout or "(no Tinkerglass analog status yet)")
-    launcher = opendji_launcher(args)
     argv = [str(launcher), "--status"]
-    if args.transport:
-        argv += ["--transport", str(args.transport)]
-    elif args.serial:
-        argv += ["--serial", args.serial]
+    argv += ["--transport", adb[-1]]
+    if not verify_g2(adb):
+        die("G2 disconnected before companion launch")
     return subprocess.call(argv)
 
 
