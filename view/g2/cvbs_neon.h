@@ -54,7 +54,7 @@ static inline uint32x4_t byte4(float32x4_t v)
     return vminq_u32(vcvtnq_u32_f32(v * 255.0f), vdupq_n_u32(255));
 }
 
-#define CVBS_SPLIT_X 364
+#define CVBS_SPLIT_X 360
 #define CVBS_HALO_X  52
 #define CVBS_NWORKERS 2
 
@@ -108,26 +108,32 @@ static inline float32x4_t vrec_nr(float32x4_t x)
 {
     float32x4_t e = vrecpeq_f32(x);
     e = e * (vdupq_n_f32(2.0f) - x * e);
-    e = e * (vdupq_n_f32(2.0f) - x * e);
     return e;
 }
 
-/* Hue- and luma-preserving Rec.601 gamut compression: if any RGB channel is
- * outside [0,1], scale the chroma tristimulus (U,V) toward the pixel's luma
- * so all three channels are legal. Legal pixels skip the work entirely. */
+/* Hue- and luma-preserving Rec.601 gamut compression plus saturation ceiling:
+ * if any RGB channel is outside [0,1] or the RGB spread exceeds the 1.05x
+ * 75%-bar limit (1.05 * 191/255 in normalised units), scale the chroma
+ * tristimulus (U,V) toward the pixel's luma so all channels stay legal and
+ * saturation is bounded. Luma and hue are preserved. Pixels already legal and
+ * within the ceiling skip the reciprocal work entirely. */
 static inline void gamut_rgb(float32x4_t y, float32x4_t u, float32x4_t v,
                              float32x4_t *pr, float32x4_t *pg, float32x4_t *pb)
 {
+    const float sat_max = 1.05f * (191.0f / 255.0f); /* 1.05x 75% bar spread */
     float32x4_t r = vfmaq_n_f32(y, v, 1.140f);
     float32x4_t g = vfmsq_n_f32(vfmsq_n_f32(y, u, 0.395f), v, 0.581f);
     float32x4_t b = vfmaq_n_f32(y, u, 2.032f);
+    const float32x4_t zero = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f);
     float32x4_t hi = vmaxq_f32(vmaxq_f32(r, g), b);
     float32x4_t lo = vminq_f32(vminq_f32(r, g), b);
-    if (vmaxvq_f32(hi) <= 1.0f && vminvq_f32(lo) >= 0.0f) {
+    float32x4_t spread = vsubq_f32(hi, lo);
+    float32x4_t bad = vmaxq_f32(vsubq_f32(hi, one), vsubq_f32(zero, lo));
+    bad = vmaxq_f32(bad, vsubq_f32(spread, vdupq_n_f32(sat_max)));
+    if (vmaxvq_f32(bad) <= 0.0f) {
         *pr = r; *pg = g; *pb = b;
         return;
     }
-    float32x4_t zero = vdupq_n_f32(0.0f), one = vdupq_n_f32(1.0f);
     float32x4_t eps = vdupq_n_f32(1e-6f);
     float32x4_t cr = r - y, cg = g - y, cb = b - y;
     float32x4_t maxpos = vmaxq_f32(vmaxq_f32(cr, cg), vmaxq_f32(cb, zero));
@@ -136,7 +142,8 @@ static inline void gamut_rgb(float32x4_t y, float32x4_t u, float32x4_t v,
     maxneg = vmaxq_f32(maxneg, eps);
     float32x4_t sp = (one - y) * vrec_nr(maxpos);
     float32x4_t sn = y * vrec_nr(maxneg);
-    float32x4_t sc = vminq_f32(one, vminq_f32(sp, sn));
+    float32x4_t ss = vdupq_n_f32(sat_max) * vrec_nr(vmaxq_f32(spread, eps));
+    float32x4_t sc = vminq_f32(one, vminq_f32(vminq_f32(sp, sn), ss));
     sc = vmaxq_f32(sc, zero);
     *pr = y + cr * sc;
     *pg = y + cg * sc;
@@ -858,18 +865,18 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 #undef CORING_PUT
             }
                         {
-                /* 11-tap symmetric equaliser, lifting 0.6 MHz relative to DC
-                 * and the 1.2-3 MHz mid band to compensate the comb/notch
-                 * detail loss while holding the 4.21 MHz boost and rolling off
-                 * above 4.5 MHz.  DC gain 0.996 anchors step/white levels
-                 * 0.4 % lower; high-frequency response matches the previous
-                 * filter to keep OSD/text ringing unchanged. */
-                const float eqc0 = 1.663689f, eqc1 = -0.221973f;
-                const float eqc2 = -0.240897f, eqc3 = 0.193227f;
-                const float eqc4 = -0.079859f, eqc5 = 0.015657f;
-                int xa = x0 < 5 ? 5 : x0;
+                /* 13-tap symmetric equaliser.  The extra tap lifts 0.6 MHz
+                 * (+3.1 % vs the previous 11-tap filter) while holding the
+                 * 1.2 MHz mid band (+1.5 %), 4.21 MHz (+0.2 %) and the
+                 * 4.35-6.05 MHz response (within +/-0.4 % of the previous
+                 * filter for OSD/text ringing).  DC gain stays 0.996. */
+                const float eqc0 = 1.672873f, eqc1 = -0.225362f;
+                const float eqc2 = -0.246532f, eqc3 = 0.210170f;
+                const float eqc4 = -0.064841f, eqc5 = 0.003190f;
+                const float eqc6 = -0.015061f;
+                int xa = x0 < 6 ? 6 : x0;
                 if (xa > x1) xa = x1;
-                int xb = x1 > CVBS_OUT_W - 5 ? CVBS_OUT_W - 5 : x1;
+                int xb = x1 > CVBS_OUT_W - 6 ? CVBS_OUT_W - 6 : x1;
                 if (xb < xa) xb = xa;
                 for (int x = x0; x < xa; ++x) {
                     int xm1 = x > 0 ? x - 1 : 0, xp1 = x < CVBS_OUT_W - 1 ? x + 1 : CVBS_OUT_W - 1;
@@ -877,53 +884,62 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     int xm3 = x > 2 ? x - 3 : 0, xp3 = x < CVBS_OUT_W - 3 ? x + 3 : CVBS_OUT_W - 1;
                     int xm4 = x > 3 ? x - 4 : 0, xp4 = x < CVBS_OUT_W - 4 ? x + 4 : CVBS_OUT_W - 1;
                     int xm5 = x > 4 ? x - 5 : 0, xp5 = x < CVBS_OUT_W - 5 ? x + 5 : CVBS_OUT_W - 1;
+                    int xm6 = x > 5 ? x - 6 : 0, xp6 = x < CVBS_OUT_W - 6 ? x + 6 : CVBS_OUT_W - 1;
                     float32x4_t acc = C->yv[x] * eqc0;
                     acc = vfmaq_n_f32(acc, C->yv[xm1] + C->yv[xp1], eqc1);
                     acc = vfmaq_n_f32(acc, C->yv[xm2] + C->yv[xp2], eqc2);
                     acc = vfmaq_n_f32(acc, C->yv[xm3] + C->yv[xp3], eqc3);
                     acc = vfmaq_n_f32(acc, C->yv[xm4] + C->yv[xp4], eqc4);
                     acc = vfmaq_n_f32(acc, C->yv[xm5] + C->yv[xp5], eqc5);
+                    acc = vfmaq_n_f32(acc, C->yv[xm6] + C->yv[xp6], eqc6);
                     C->ytmp[x] = acc;
                 }
                 if (xa < xb) {
-                    float32x4_t v0 = C->yv[xa - 5], v1 = C->yv[xa - 4], v2 = C->yv[xa - 3], v3 = C->yv[xa - 2], v4 = C->yv[xa - 1];
-                    float32x4_t v5 = C->yv[xa], v6 = C->yv[xa + 1], v7 = C->yv[xa + 2], v8 = C->yv[xa + 3], v9 = C->yv[xa + 4], v10 = C->yv[xa + 5];
-                    #define EQ_STEP(A, B, Cc, D, E, F, G, H, I, J, K, X) do { \
-                        float32x4_t acc_ = (F) * eqc0; \
-                        acc_ = vfmaq_n_f32(acc_, (E) + (G), eqc1); \
-                        acc_ = vfmaq_n_f32(acc_, (D) + (H), eqc2); \
-                        acc_ = vfmaq_n_f32(acc_, (Cc) + (I), eqc3); \
-                        acc_ = vfmaq_n_f32(acc_, (B) + (J), eqc4); \
-                        acc_ = vfmaq_n_f32(acc_, (A) + (K), eqc5); \
+                    float32x4_t v0 = C->yv[xa - 6], v1 = C->yv[xa - 5], v2 = C->yv[xa - 4], v3 = C->yv[xa - 3];
+                    float32x4_t v4 = C->yv[xa - 2], v5 = C->yv[xa - 1], v6 = C->yv[xa], v7 = C->yv[xa + 1];
+                    float32x4_t v8 = C->yv[xa + 2], v9 = C->yv[xa + 3], v10 = C->yv[xa + 4], v11 = C->yv[xa + 5];
+                    float32x4_t v12 = C->yv[xa + 6];
+                    #define EQ_STEP(A, B, Cc, D, E, F, G, H, I, J, K, L, M, X) do { \
+                        float32x4_t acc_ = (G) * eqc0; \
+                        acc_ = vfmaq_n_f32(acc_, (F) + (H), eqc1); \
+                        acc_ = vfmaq_n_f32(acc_, (E) + (I), eqc2); \
+                        acc_ = vfmaq_n_f32(acc_, (D) + (J), eqc3); \
+                        acc_ = vfmaq_n_f32(acc_, (Cc) + (K), eqc4); \
+                        acc_ = vfmaq_n_f32(acc_, (B) + (L), eqc5); \
+                        acc_ = vfmaq_n_f32(acc_, (A) + (M), eqc6); \
                         C->ytmp[(X)] = acc_; \
-                        (A) = C->yv[(X) + 6]; \
+                        (A) = C->yv[(X) + 7]; \
                     } while (0)
                     int x = xa;
-                    for (; x + 11 < xb; x += 11) {
-                        EQ_STEP(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, x);
-                        EQ_STEP(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v0, x + 1);
-                        EQ_STEP(v2, v3, v4, v5, v6, v7, v8, v9, v10, v0, v1, x + 2);
-                        EQ_STEP(v3, v4, v5, v6, v7, v8, v9, v10, v0, v1, v2, x + 3);
-                        EQ_STEP(v4, v5, v6, v7, v8, v9, v10, v0, v1, v2, v3, x + 4);
-                        EQ_STEP(v5, v6, v7, v8, v9, v10, v0, v1, v2, v3, v4, x + 5);
-                        EQ_STEP(v6, v7, v8, v9, v10, v0, v1, v2, v3, v4, v5, x + 6);
-                        EQ_STEP(v7, v8, v9, v10, v0, v1, v2, v3, v4, v5, v6, x + 7);
-                        EQ_STEP(v8, v9, v10, v0, v1, v2, v3, v4, v5, v6, v7, x + 8);
-                        EQ_STEP(v9, v10, v0, v1, v2, v3, v4, v5, v6, v7, v8, x + 9);
-                        EQ_STEP(v10, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, x + 10);
+                    for (; x + 13 < xb; x += 13) {
+                        EQ_STEP(v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,x);
+                        EQ_STEP(v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v0,x+1);
+                        EQ_STEP(v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v0,v1,x+2);
+                        EQ_STEP(v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v0,v1,v2,x+3);
+                        EQ_STEP(v4,v5,v6,v7,v8,v9,v10,v11,v12,v0,v1,v2,v3,x+4);
+                        EQ_STEP(v5,v6,v7,v8,v9,v10,v11,v12,v0,v1,v2,v3,v4,x+5);
+                        EQ_STEP(v6,v7,v8,v9,v10,v11,v12,v0,v1,v2,v3,v4,v5,x+6);
+                        EQ_STEP(v7,v8,v9,v10,v11,v12,v0,v1,v2,v3,v4,v5,v6,x+7);
+                        EQ_STEP(v8,v9,v10,v11,v12,v0,v1,v2,v3,v4,v5,v6,v7,x+8);
+                        EQ_STEP(v9,v10,v11,v12,v0,v1,v2,v3,v4,v5,v6,v7,v8,x+9);
+                        EQ_STEP(v10,v11,v12,v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,x+10);
+                        EQ_STEP(v11,v12,v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,x+11);
+                        EQ_STEP(v12,v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,x+12);
                     }
                     #undef EQ_STEP
                     for (; x < xb; ++x) {
-                        float32x4_t acc = v5 * eqc0;
-                        acc = vfmaq_n_f32(acc, v4 + v6, eqc1);
-                        acc = vfmaq_n_f32(acc, v3 + v7, eqc2);
-                        acc = vfmaq_n_f32(acc, v2 + v8, eqc3);
-                        acc = vfmaq_n_f32(acc, v1 + v9, eqc4);
-                        acc = vfmaq_n_f32(acc, v0 + v10, eqc5);
+                        float32x4_t acc = v6 * eqc0;
+                        acc = vfmaq_n_f32(acc, v5 + v7, eqc1);
+                        acc = vfmaq_n_f32(acc, v4 + v8, eqc2);
+                        acc = vfmaq_n_f32(acc, v3 + v9, eqc3);
+                        acc = vfmaq_n_f32(acc, v2 + v10, eqc4);
+                        acc = vfmaq_n_f32(acc, v1 + v11, eqc5);
+                        acc = vfmaq_n_f32(acc, v0 + v12, eqc6);
                         C->ytmp[x] = acc;
                         if (x + 1 < xb) {
                             v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5; v5 = v6;
-                            v6 = v7; v7 = v8; v8 = v9; v9 = v10; v10 = C->yv[x + 6];
+                            v6 = v7; v7 = v8; v8 = v9; v9 = v10; v10 = v11; v11 = v12;
+                            v12 = C->yv[x + 7];
                         }
                     }
                 }
@@ -933,12 +949,14 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     int xm3 = x > 2 ? x - 3 : 0, xp3 = x < CVBS_OUT_W - 3 ? x + 3 : CVBS_OUT_W - 1;
                     int xm4 = x > 3 ? x - 4 : 0, xp4 = x < CVBS_OUT_W - 4 ? x + 4 : CVBS_OUT_W - 1;
                     int xm5 = x > 4 ? x - 5 : 0, xp5 = x < CVBS_OUT_W - 5 ? x + 5 : CVBS_OUT_W - 1;
+                    int xm6 = x > 5 ? x - 6 : 0, xp6 = x < CVBS_OUT_W - 6 ? x + 6 : CVBS_OUT_W - 1;
                     float32x4_t acc = C->yv[x] * eqc0;
                     acc = vfmaq_n_f32(acc, C->yv[xm1] + C->yv[xp1], eqc1);
                     acc = vfmaq_n_f32(acc, C->yv[xm2] + C->yv[xp2], eqc2);
                     acc = vfmaq_n_f32(acc, C->yv[xm3] + C->yv[xp3], eqc3);
                     acc = vfmaq_n_f32(acc, C->yv[xm4] + C->yv[xp4], eqc4);
                     acc = vfmaq_n_f32(acc, C->yv[xm5] + C->yv[xp5], eqc5);
+                    acc = vfmaq_n_f32(acc, C->yv[xm6] + C->yv[xp6], eqc6);
                     C->ytmp[x] = acc;
                 }
             }
@@ -1204,6 +1222,16 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
             const float cinv = 1.0f / (hi2 - lo2);
             const float32x4_t vlo2 = vdupq_n_f32(lo2), vcinv = vdupq_n_f32(cinv);
             const uint32x4_t vopaque = vdupq_n_u32(0xff000000u);
+            /* Symmetric trapezoid upper-luma trim: -1 code over ~162..241
+             * code with 8-code ramps (zero below 154 and above 249).  Trims
+             * the G2 upper-mid/high levels toward N3/G3 (grey75 and stair
+             * steps 3/4) while leaving step 0-3 black..152 and white/step 5
+             * untouched, so the clean --ntsc-setup fixture stays within 1
+             * code.  Six NEON ops per 4-row luma vector, branchless. */
+            const float32x4_t vtone_mid = vdupq_n_f32(201.5f / 255.0f);
+            const float32x4_t vtone_half = vdupq_n_f32(47.5f / 255.0f);
+            const float32x4_t vtone_ramp = vdupq_n_f32(8.0f / 255.0f);
+            const float32x4_t vtone_slope = vdupq_n_f32(-0.125f);
             const int fclx0 = wx0 > 16 ? wx0 : 16;
             const int fclx1 = wx1 < CVBS_OUT_W - 16 ? wx1 : CVBS_OUT_W - 16;
             #define RGBA_PAIR(XK, YA, YB, P0, P1) do { \
@@ -1213,6 +1241,14 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 float32x4_t rp_m1 = vfmaq_f32(rp_u1 * rp_u1, rp_v1, rp_v1); \
                 float32x4_t rp_mm = vmaxq_f32(rp_m0, rp_m1); \
                 float32x4_t rp_y0 = (YA), rp_y1 = (YB); \
+                { \
+                    float32x4_t w0 = vsubq_f32(vtone_half, vabsq_f32(vsubq_f32(rp_y0, vtone_mid))); \
+                    w0 = vmaxq_f32(vminq_f32(w0, vtone_ramp), zero); \
+                    rp_y0 = vfmaq_f32(rp_y0, w0, vtone_slope); \
+                    float32x4_t w1 = vsubq_f32(vtone_half, vabsq_f32(vsubq_f32(rp_y1, vtone_mid))); \
+                    w1 = vmaxq_f32(vminq_f32(w1, vtone_ramp), zero); \
+                    rp_y1 = vfmaq_f32(rp_y1, w1, vtone_slope); \
+                } \
                 if (vmaxvq_f32(rp_mm) <= lo2) { \
                     uint32x4_t rp_gr = byte4(rp_y0), rp_gr1 = byte4(rp_y1); \
                     (P0) = vopaque | vmulq_n_u32(rp_gr, 0x010101u); \

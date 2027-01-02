@@ -87,7 +87,7 @@ USB-mode and permanent-write symbols.
   worker filesystem writes cannot stall the field loop. The daemon pins the
   USB reaper to CPU0 (SCHED_FIFO 40), the demod thread to CPU2 (nice -20,
   SCHED_FIFO 60), and the two NEON pixel workers to CPU1 and CPU3 (nice -15,
-  SCHED_FIFO 55; width split 364/276 with a 52-pixel halo; worker 1 performs
+  SCHED_FIFO 55; width split 360/280 with a 52-pixel halo; worker 1 performs
   the post-batch temporal copy and rolling-band blit). Both workers always
   consume every batch slot, so switching between SHARP and AUTO/RESCUE keeps
   the two-worker queue aligned. It consumes phase-I8 via 32 URBs and a 2 MiB
@@ -159,50 +159,56 @@ configuration passes `--despiker neighbor` (wrapper default).
   2027-01-02).** The final G2 sharp path adds pre-box17 horizontal luma-edge
   cross-colour suppression, a 17-tap symmetric chroma boxcar, edge-guided
   chroma reconstruction, a pre-suppression detail-recovery gate with full-band
-  luma restoration in neutral areas, darkness-adaptive luma coring, an
-  11-tap symmetric equalizer (`1.663689, -0.221973, -0.240897, 0.193227,
-  -0.079859, 0.015657`), a hybrid dark flat-field 17-tap boxcar (cutoff
-  122/255) with a dark 2-pixel notch clamp, dark-plateau de-ringing relaxation,
-  chroma coring 0.176-0.231, centre-sample Catmull-Rom cubic interpolation,
-  sync-derived span blend `0.90`, and the neighbor despiker.  The colour pass
-  fixes the G3-style burst/ACC gain (`BURST_NOM_AMP 0.2`, factor `2.33`),
-  enables the explicit `--ntsc-setup` gate in sharp (default off for FPV
-  sources), uses hue/luma-preserving Rec.601 gamut compression instead of hard
-  RGB clipping, and keeps a neutral-skip RGBA path.  Worker passes fuse step-1 cubic/linear
-  comb with the NTSC line comb, cross-colour averaging, the 11-tap equalizer,
-  plateau/RGBA conversion and reciprocal reconstruction; the display retains
-  the single-row luma + two-pass UV NEON NV12 scaler and per-row acquire
-  fence.
+  luma restoration in neutral areas, darkness-adaptive luma coring, a 13-tap
+  symmetric equalizer (`1.672873, -0.225362, -0.246532, 0.210170, -0.064841,
+  0.003190, -0.015061`), an upper-luma trim (-1 code over ~162-241 with
+  8-code ramps), a hybrid dark flat-field 17-tap boxcar (cutoff 122/255) with a
+  dark 2-pixel notch clamp, dark-plateau de-ringing relaxation, chroma coring
+  0.176-0.231, centre-sample Catmull-Rom cubic interpolation, and the neighbor
+  despiker.  The colour pass fixes the G3-style burst/ACC gain
+  (`BURST_NOM_AMP 0.2`, factor `2.33`), enables the explicit `--ntsc-setup`
+  gate in sharp (default off for FPV sources), uses hue/luma-preserving
+  Rec.601 gamut compression plus a 1.05x 75%-bar saturation ceiling, and keeps
+  a neutral-skip RGBA path.  Worker passes fuse step-1 cubic/linear comb with
+  the NTSC line comb, cross-colour averaging, the 13-tap equalizer and
+  plateau/RGBA conversion, with single-Newton `vrecpeq` reciprocals and a
+  one-reduction gamut legal/ceiling fast path; the display retains the
+  single-row luma + two-pass UV NEON NV12 scaler and per-row acquire fence.
   Offline replay on the canonical phase-I8 fixture (`--despiker neighbor`)
   improves multiburst relative contrast from old v41
   `1.0/0.60/0.32/0.14/0.043/0.041` to
-  `1.0/0.970/0.974/0.995/0.932/0.514`; staircase RGB is
-  `19.0/64.7/114.0/161.1/208.6/254.9` (errors `+19.2/+14.3/+12.1/+8.0/+4.3/-0.6`);
-  chroma cyan-green 10-90 width is `3.8/4.2` source samples and W75 neutral
-  chroma is 0.  Seam over/under mean is `-2.4/+0.1`, black->W75 edge width is
-  `1.57` src samples, and dark step-1 chroma blotch is `0` (from 66). 75% bar
-  saturation ratios (Y/C/G/M/R/B) are `0.90/1.06/1.07/1.18/1.02/1.27` with
-  red clip fraction `0.0`.  A direct N3/G3 decoder reference was built by
-  converting the phase-I8 fixture to N3 phase8 (`0` byte-difference mismatches;
-  unmodified N3 strong path, aligned 1:1): G2 GT ratios
-  `0.943/0.914/0.916/0.934/0.889/0.509` vs N3
-  `0.959/0.905/0.845/0.869/0.852/0.428` (matches/leads at 1.2-4.21 MHz, 0.6
-  MHz within 0.016), and is far cleaner on dark/neutral flats (`step1 std
-  1.74` vs `20.22`; blotch max spread `0` vs `216`), chroma width (`3.5` vs
-  `8.1` src local 5%) and red clipping (`0` vs `5.8%`).  N3 remains slightly
-  closer on some stair interior levels (step 3/4 errors `+6.8/+2.9`);
-  residual black pedestal is common (blanking-as-black, setup off).  This is a converted-fixture decoder
-  A/B, not a live N3 RF/display capture (N3 live A/B blocked: charger mode,
-  display off); optical glass-to-glass/tearing still requires external
-  measurement.
-  Live E3T measurements with two pixel workers (split 364, halo 52): daemon
-  threads ~22 % USB main, ~89 % worker 0, ~87 % worker 1, ~70 % raw demod;
+  `1.0/0.957/0.913/0.941/0.941/0.499`; staircase RGB is
+  `19.0/64.7/114.0/160.2/207.6/254.9` (errors `+19.2/+14.3/+12.1/+7.2/+3.3/-0.6`);
+  chroma cyan-green 10-90 width is `3.8/4.3` source samples and W75 neutral
+  chroma is 0.  Seam over/under mean is `-2.3/+0.2`, black->W75 edge width is
+  `1.58` src samples, and dark step-1 chroma blotch is `0` (from 66). 75% bar
+  saturation ratios (Y/C/G/M/R/B) are `0.90/1.03/1.05/1.03/0.99/1.04` with
+  red clip fraction `0.0` (red max 210).  A direct N3/G3 decoder reference was
+  built by converting the phase-I8 fixture to N3 phase8 (`0` byte-difference
+  mismatches; unmodified N3 strong path, aligned 1:1): G2 GT ratios
+  `0.962/0.920/0.875/0.902/0.916/0.505` vs N3
+  `0.959/0.905/0.845/0.869/0.852/0.428` (G2 leads at every band, 0.6 MHz 0.962
+  vs 0.959), and is far cleaner on dark/neutral flats (`step1 std 1.75` vs
+  `20.22`; blotch max spread `0` vs `216`), chroma width (`3.5` vs `8.1` src
+  local 5%) and red clipping (`0` vs `5.8%`).  Step 3/4 errors are within
+  0.4 code of N3 (`+7.2/+3.3` vs `+6.8/+2.9`); residual black pedestal is
+  common (blanking-as-black, setup off).  Clean setup-on fixture steps
+  `[0.4,50,101,152,203,254.6]` (<=1 code), bars 0.99-1.00; setup-off clean
+  steps `18.2/65/113/159/207/254.6` and bars 1.03-1.05.  This is a
+  converted-fixture decoder A/B, not a live N3 RF/display capture (N3 live A/B
+  blocked: charger mode, display off); optical glass-to-glass/tearing still
+  requires external measurement.
+  Live E3T measurements with two pixel workers (split 360, halo 52): daemon
+  threads ~22 % USB main, ~89 % worker 0, ~89 % worker 1, ~71 % raw demod;
   display main ~18 % on CPU2 with in-place strip scaling. The display tracks
   `fields_done` at 60 fields/s with `fields_incomplete=0`, `fail=0`,
-  `fps=60`, `locked=1`, `rows=240`, and daemon fields/published matched over
-  the final soak. Final canonical `tg dev build --platform=zv900 --only=analog`
-  artifacts: `analog_g2` 44,000 B SHA-256 `7962e913...` and
-  `analog_g2_daemon` 207,888 B SHA-256 `b58740e3...`.
+  `fps=60`, `locked=1`, `rows=240`; over the final 30 s soak daemon
+  `fields`/`published` stayed within one field (raw demod one field ahead of
+  publication, no drops), `good_dropped=0`, `free_wraps=0`,
+  `rejected_vsync=0`. Final canonical
+  `tg dev build --platform=zv900 --only=analog` artifacts: `analog_g2`
+  44,000 B SHA-256 `7962e913...` and `analog_g2_daemon` 209,456 B SHA-256
+  `11349e17...`.
 - **Latency boundary.** The in-place strip path's measured software
   ready-to-push latency is sub-millisecond; the offline strips-8 model gives
   mean 15.09 / p95 21.83 / worst 24.49 ms at the measured 9.992 ms panel, but
