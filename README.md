@@ -201,7 +201,7 @@ Not tried: several transmitters on the air (with the amplifiers always on, a str
 
 ## Goggles N3
 
-Firmware 01.00.1500 only; for 01.00.0900 there is v0.10.0. The N3 runs the Goggles 3's code; what differs is in `contract.json` per
+Firmware 01.00.1500 only; for 01.00.0900 there is v0.10.1. The N3 runs the Goggles 3's code; what differs is in `contract.json` per
 platform and in what follows. The measurements in the other chapters are the Goggles 3's.
 
 - **Radio.** Four antennas, none in the headband. DJI's firmware receives with two of them at 20 MHz; a word in its RAM turns on the
