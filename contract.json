@@ -92,7 +92,7 @@
   },
   "cp": {
     "$comment": "Where the combining hook of the radio's second core goes, per platform (hook/cp_offload.h, hook/cp_hook.c, view/load.c). layout 1 = zv902 Goggles 3: four antennas of 8 bits (hook/cp_mrc4.h), one-word idle patch. layout 2 = zv300 Goggles N3: the same (the idle loop is aligned as on the Goggles 3 since 01.00.1500, one word). Unknown or unused values are 0.",
-    "layout": { "zv902": 1, "zv300": 2, "zv900": 2 },
+    "layout": { "zv902": 1, "zv300": 2, "zv900": 0 },
     "hook_load_global": { "zv902": 1879500032, "zv300": 1879500032, "zv900": 0 },
     "ctrl_addr": { "zv902": 1629483008, "zv300": 1629483008, "zv900": 0 },
     "idle_at": { "zv902": 1879064856, "zv300": 1879064856, "zv900": 0 },
@@ -100,7 +100,7 @@
     "idle_ours": { "zv902": 3119706218, "zv300": 3119706218, "zv900": 0 }
   },
   "gain": {
-    "$comment": "Receiver gain. The AP hook writes the radio chips over their SPI buses (RF_BUS(i) = rf_bus + rf_bus_stride*(i>>1): page register, then gain register reg_even/reg_odd with rf_bus_go, poll the done bit, rf_bus_ack), the same on both goggles: two antennas on each of two chips, 0 and 1 on chip rf_chip_first (zv300: the other way round; its antenna 0 followed chip 1's reg_even, 2026-12-19). layout 1 = zv902: the L1 core's words say what its window has (l1c_gain_word + 4i, table pointer l1c_gain_table). layout 2 = zv300: they are not known, so the hook sets and reads back its own (rf_bus_mode: rf_bus_writes or rf_bus_reads, the byte read in rf_bus_value) with table, the 44 steps of the radio's band 4 from the highest gain (from analog-n3; each measured on 01.00.0900, 2026-12-18, the same table in 01.00.1500).",
+    "$comment": "Receiver gain. The AP hook writes the radio chips over their SPI buses (RF_BUS(i) = rf_bus + rf_bus_stride*(i>>1): page register, then gain register reg_even/reg_odd with rf_bus_go, poll the done bit, rf_bus_ack), the same on both goggles: two antennas on each of two chips, 0 and 1 on chip rf_chip_first (zv300: the other way round; its antenna 0 followed chip 1's reg_even, 2026-12-19). layout 1 = zv902: the L1 core's words say what its window has (l1c_gain_word + 4i, table pointer l1c_gain_table). layout 2 = zv300: they are not known, so the hook sets and reads back its own (rf_bus_mode: rf_bus_writes or rf_bus_reads, the byte read in rf_bus_value) with table, the 44 steps of the radio's band 4 from the highest gain (from analog-n3; each measured on 01.00.0900, 2026-12-18, the same table in 01.00.1500). 0 = unused (zv900, Pigeon host-assisted).",
     "rf_bus": { "zv902": 1375766528, "zv300": 1375766528, "zv900": 0 },
     "rf_chip_first": { "zv902": 0, "zv300": 1, "zv900": 0 },
     "rf_bus_stride": { "zv902": 2048, "zv300": 2048, "zv900": 0 },
@@ -119,7 +119,7 @@
     "table": { "zv902": [0], "zv300": [22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 40, 39, 38, 72, 71, 70, 69, 68, 67, 107, 106, 105, 104, 103, 102, 139, 138, 137, 136, 135, 134, 133, 132, 131, 130, 129, 128], "zv900": [0] },
     "$comment_presets": "The first of the search's gain tables with its three presets (view/radio.c, GAIN), 0x13c apart. zv300: 01.00.1500, the same words as on zv902, found in the radio's RAM (2027-01-01).",
     "presets_at": { "zv902": 1898411112, "zv300": 1898409304, "zv900": 0 },
-    "layout": { "zv902": 1, "zv300": 2, "zv900": 2 }  },
+    "layout": { "zv902": 1, "zv300": 2, "zv900": 0 }  },
   "rxdfe": {
     "$comment": "The four receiver chains' counters: ticks at ticks_base + 0x1000*i (1 kHz; on zv300 all four tick with the words of four) and the power meter at power_base + 0x1000*i, the same on both goggles.",
     "ticks_base": { "zv902": 1375998136, "zv300": 1375998136, "zv900": 0 },
