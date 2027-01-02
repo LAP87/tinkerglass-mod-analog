@@ -814,14 +814,15 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 const float chi_d = 18 / 255.0f;
                 const float32x4_t vclo_d = vdupq_n_f32(clo_d);
                 const float32x4_t vcinv_d = vdupq_n_f32(1.0f / (chi_d - clo_d));
-                /* Mid/bright neutral fields use a smaller coring deadzone so
-                 * low-amplitude high-frequency luma (4.2 MHz multiburst) is
-                 * not crushed; dark steps keep the original 6..18 code deadzone. */
+                /* Mid/bright neutral fields (>= ~96 codes) use the smaller
+                 * 4..12 code coring deadzone so low-amplitude high-frequency
+                 * luma (4.2 MHz multiburst around 50% luma) is not split across
+                 * the deadzone discontinuity; dark steps keep 6..18 codes. */
                 const float clo_b = 4 / 255.0f;
                 const float chi_b = 12 / 255.0f;
                 const float32x4_t vclo_b = vdupq_n_f32(clo_b);
                 const float32x4_t vcinv_b = vdupq_n_f32(1.0f / (chi_b - clo_b));
-                const float32x4_t vcut_c = vdupq_n_f32(0.5f);
+                const float32x4_t vcut_c = vdupq_n_f32(0.375f);
                 const float c_1_16 = 1.0f / 16.0f, c_4_16 = 4.0f / 16.0f, c_6_16 = 6.0f / 16.0f;
                 int im2 = x0 > 1 ? x0 - 2 : 0, im1 = x0 > 0 ? x0 - 1 : 0;
                 int ip1 = x0 < CVBS_OUT_W - 1 ? x0 + 1 : CVBS_OUT_W - 1;
@@ -857,63 +858,70 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 #undef CORING_PUT
             }
                         {
-                /* 9-tap symmetric equaliser, flat to ~2.4 MHz, lifting 3-4.5 MHz
-                 * to compensate the 17-tap chroma notch detail loss and roll off
-                 * above 5 MHz (DC gain 1). */
-                const float eqc0 = 1.577358, eqc1 = -0.247521;
-                const float eqc2 = -0.190245, eqc3 = 0.229217;
-                const float eqc4 = -0.080131;
-                int xa = x0 < 4 ? 4 : x0;
+                /* 11-tap symmetric equaliser, flat to ~0.6 MHz, lifting the
+                 * 1.2-3 MHz mid band to compensate the comb/notch detail loss
+                 * while holding the 4.21 MHz boost and rolling off above
+                 * 4.5 MHz (DC gain ~1). */
+                const float eqc0 = 1.652215f, eqc1 = -0.224523f;
+                const float eqc2 = -0.236038f, eqc3 = 0.191135f;
+                const float eqc4 = -0.079316f, eqc5 = 0.022635f;
+                int xa = x0 < 5 ? 5 : x0;
                 if (xa > x1) xa = x1;
-                int xb = x1 > CVBS_OUT_W - 4 ? CVBS_OUT_W - 4 : x1;
+                int xb = x1 > CVBS_OUT_W - 5 ? CVBS_OUT_W - 5 : x1;
                 if (xb < xa) xb = xa;
                 for (int x = x0; x < xa; ++x) {
                     int xm1 = x > 0 ? x - 1 : 0, xp1 = x < CVBS_OUT_W - 1 ? x + 1 : CVBS_OUT_W - 1;
                     int xm2 = x > 1 ? x - 2 : 0, xp2 = x < CVBS_OUT_W - 2 ? x + 2 : CVBS_OUT_W - 1;
                     int xm3 = x > 2 ? x - 3 : 0, xp3 = x < CVBS_OUT_W - 3 ? x + 3 : CVBS_OUT_W - 1;
                     int xm4 = x > 3 ? x - 4 : 0, xp4 = x < CVBS_OUT_W - 4 ? x + 4 : CVBS_OUT_W - 1;
+                    int xm5 = x > 4 ? x - 5 : 0, xp5 = x < CVBS_OUT_W - 5 ? x + 5 : CVBS_OUT_W - 1;
                     float32x4_t acc = C->yv[x] * eqc0;
                     acc = vfmaq_n_f32(acc, C->yv[xm1] + C->yv[xp1], eqc1);
                     acc = vfmaq_n_f32(acc, C->yv[xm2] + C->yv[xp2], eqc2);
                     acc = vfmaq_n_f32(acc, C->yv[xm3] + C->yv[xp3], eqc3);
                     acc = vfmaq_n_f32(acc, C->yv[xm4] + C->yv[xp4], eqc4);
+                    acc = vfmaq_n_f32(acc, C->yv[xm5] + C->yv[xp5], eqc5);
                     C->ytmp[x] = acc;
                 }
                 if (xa < xb) {
-                    float32x4_t v0 = C->yv[xa - 4], v1 = C->yv[xa - 3], v2 = C->yv[xa - 2], v3 = C->yv[xa - 1];
-                    float32x4_t v4 = C->yv[xa], v5 = C->yv[xa + 1], v6 = C->yv[xa + 2], v7 = C->yv[xa + 3], v8 = C->yv[xa + 4];
-                    #define EQ_STEP(A, B, Cc, D, E, F, G, H, I, X) do { \
-                        float32x4_t acc_ = (E) * eqc0; \
-                        acc_ = vfmaq_n_f32(acc_, (D) + (F), eqc1); \
-                        acc_ = vfmaq_n_f32(acc_, (Cc) + (G), eqc2); \
-                        acc_ = vfmaq_n_f32(acc_, (B) + (H), eqc3); \
-                        acc_ = vfmaq_n_f32(acc_, (A) + (I), eqc4); \
+                    float32x4_t v0 = C->yv[xa - 5], v1 = C->yv[xa - 4], v2 = C->yv[xa - 3], v3 = C->yv[xa - 2], v4 = C->yv[xa - 1];
+                    float32x4_t v5 = C->yv[xa], v6 = C->yv[xa + 1], v7 = C->yv[xa + 2], v8 = C->yv[xa + 3], v9 = C->yv[xa + 4], v10 = C->yv[xa + 5];
+                    #define EQ_STEP(A, B, Cc, D, E, F, G, H, I, J, K, X) do { \
+                        float32x4_t acc_ = (F) * eqc0; \
+                        acc_ = vfmaq_n_f32(acc_, (E) + (G), eqc1); \
+                        acc_ = vfmaq_n_f32(acc_, (D) + (H), eqc2); \
+                        acc_ = vfmaq_n_f32(acc_, (Cc) + (I), eqc3); \
+                        acc_ = vfmaq_n_f32(acc_, (B) + (J), eqc4); \
+                        acc_ = vfmaq_n_f32(acc_, (A) + (K), eqc5); \
                         C->ytmp[(X)] = acc_; \
-                        (A) = C->yv[(X) + 5]; \
+                        (A) = C->yv[(X) + 6]; \
                     } while (0)
                     int x = xa;
-                    for (; x + 9 < xb; x += 9) {
-                        EQ_STEP(v0, v1, v2, v3, v4, v5, v6, v7, v8, x);
-                        EQ_STEP(v1, v2, v3, v4, v5, v6, v7, v8, v0, x + 1);
-                        EQ_STEP(v2, v3, v4, v5, v6, v7, v8, v0, v1, x + 2);
-                        EQ_STEP(v3, v4, v5, v6, v7, v8, v0, v1, v2, x + 3);
-                        EQ_STEP(v4, v5, v6, v7, v8, v0, v1, v2, v3, x + 4);
-                        EQ_STEP(v5, v6, v7, v8, v0, v1, v2, v3, v4, x + 5);
-                        EQ_STEP(v6, v7, v8, v0, v1, v2, v3, v4, v5, x + 6);
-                        EQ_STEP(v7, v8, v0, v1, v2, v3, v4, v5, v6, x + 7);
-                        EQ_STEP(v8, v0, v1, v2, v3, v4, v5, v6, v7, x + 8);
+                    for (; x + 11 < xb; x += 11) {
+                        EQ_STEP(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, x);
+                        EQ_STEP(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v0, x + 1);
+                        EQ_STEP(v2, v3, v4, v5, v6, v7, v8, v9, v10, v0, v1, x + 2);
+                        EQ_STEP(v3, v4, v5, v6, v7, v8, v9, v10, v0, v1, v2, x + 3);
+                        EQ_STEP(v4, v5, v6, v7, v8, v9, v10, v0, v1, v2, v3, x + 4);
+                        EQ_STEP(v5, v6, v7, v8, v9, v10, v0, v1, v2, v3, v4, x + 5);
+                        EQ_STEP(v6, v7, v8, v9, v10, v0, v1, v2, v3, v4, v5, x + 6);
+                        EQ_STEP(v7, v8, v9, v10, v0, v1, v2, v3, v4, v5, v6, x + 7);
+                        EQ_STEP(v8, v9, v10, v0, v1, v2, v3, v4, v5, v6, v7, x + 8);
+                        EQ_STEP(v9, v10, v0, v1, v2, v3, v4, v5, v6, v7, v8, x + 9);
+                        EQ_STEP(v10, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, x + 10);
                     }
                     #undef EQ_STEP
                     for (; x < xb; ++x) {
-                        float32x4_t acc = v4 * eqc0;
-                        acc = vfmaq_n_f32(acc, v3 + v5, eqc1);
-                        acc = vfmaq_n_f32(acc, v2 + v6, eqc2);
-                        acc = vfmaq_n_f32(acc, v1 + v7, eqc3);
-                        acc = vfmaq_n_f32(acc, v0 + v8, eqc4);
+                        float32x4_t acc = v5 * eqc0;
+                        acc = vfmaq_n_f32(acc, v4 + v6, eqc1);
+                        acc = vfmaq_n_f32(acc, v3 + v7, eqc2);
+                        acc = vfmaq_n_f32(acc, v2 + v8, eqc3);
+                        acc = vfmaq_n_f32(acc, v1 + v9, eqc4);
+                        acc = vfmaq_n_f32(acc, v0 + v10, eqc5);
                         C->ytmp[x] = acc;
                         if (x + 1 < xb) {
-                            v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5;
-                            v5 = v6; v6 = v7; v7 = v8; v8 = C->yv[x + 5];
+                            v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5; v5 = v6;
+                            v6 = v7; v7 = v8; v8 = v9; v9 = v10; v10 = C->yv[x + 6];
                         }
                     }
                 }
@@ -922,11 +930,13 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     int xm2 = x > 1 ? x - 2 : 0, xp2 = x < CVBS_OUT_W - 2 ? x + 2 : CVBS_OUT_W - 1;
                     int xm3 = x > 2 ? x - 3 : 0, xp3 = x < CVBS_OUT_W - 3 ? x + 3 : CVBS_OUT_W - 1;
                     int xm4 = x > 3 ? x - 4 : 0, xp4 = x < CVBS_OUT_W - 4 ? x + 4 : CVBS_OUT_W - 1;
+                    int xm5 = x > 4 ? x - 5 : 0, xp5 = x < CVBS_OUT_W - 5 ? x + 5 : CVBS_OUT_W - 1;
                     float32x4_t acc = C->yv[x] * eqc0;
                     acc = vfmaq_n_f32(acc, C->yv[xm1] + C->yv[xp1], eqc1);
                     acc = vfmaq_n_f32(acc, C->yv[xm2] + C->yv[xp2], eqc2);
                     acc = vfmaq_n_f32(acc, C->yv[xm3] + C->yv[xp3], eqc3);
                     acc = vfmaq_n_f32(acc, C->yv[xm4] + C->yv[xp4], eqc4);
+                    acc = vfmaq_n_f32(acc, C->yv[xm5] + C->yv[xp5], eqc5);
                     C->ytmp[x] = acc;
                 }
             }
@@ -1184,10 +1194,11 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     }
                 }
             }
-            /* Chroma coring deadzone raised from 0.025..0.14: step-1 hatch
-             * cross-talk is <=0.11 while the least-saturated 75% bar is >=0.19,
-             * so neutral blotches are zeroed without dulling the bars. */
-            const float lo2 = 0.15f * 0.15f, hi2 = 0.2f * 0.2f;
+            /* Chroma coring deadzone 0.16..0.21: step-1 hatch cross-talk is
+             * <=0.11 while the least-saturated 75% bar is >=0.19, so neutral
+             * blotches are zeroed without dulling the bars even with the
+             * slightly higher 2.12 ACC chroma gain. */
+            const float lo2 = 0.16f * 0.16f, hi2 = 0.21f * 0.21f;
             const float cinv = 1.0f / (hi2 - lo2);
             const float32x4_t vlo2 = vdupq_n_f32(lo2), vcinv = vdupq_n_f32(cinv);
             const uint32x4_t vopaque = vdupq_n_u32(0xff000000u);

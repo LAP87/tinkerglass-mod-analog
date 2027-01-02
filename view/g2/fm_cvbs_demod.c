@@ -432,7 +432,7 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 
     d->burst_cos    = 1.0f;
     d->burst_sin    = 0.0f;
-    d->chroma_gain  = 0.408f;
+    d->chroma_gain  = 0.424f;   /* 2.12 * BURST_NOM_AMP (20 IRE nominal) */
     d->field_len_hint = 0;
 
     /* Click threshold for D32-R2 mode: 2*pi*7 MHz / fs caps any legitimate
@@ -1385,8 +1385,10 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
     }
     float video_span = glob_span * 0.7143f;
     if (line_sync_h > glob_span * 0.14f && line_sync_h < glob_span * 0.45f) {
-        /* 40 IRE sync -> 100 IRE white = 2.5 * sync_h */
-        video_span = 0.65f * (line_sync_h * 2.5f) + 0.35f * video_span;
+        /* 40 IRE sync -> 100 IRE white = 2.5 * sync_h.  Prefer this per-line
+         * sync-derived span: the 450 kHz white-envelope peak tracker reads
+         * ~2-4 % low on sustained white, which over-gains mid-tones and grey. */
+        video_span = 0.90f * (line_sync_h * 2.5f) + 0.10f * video_span;
         /* Anchor sync_thr_locked at exact 50% sync-to-blanking midpoint (20 IRE, bright-scene invariant) */
         if (d->hsync_locked) {
             float mid = 0.5f * (sync_avg + blank_avg);
@@ -1762,7 +1764,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                         }
                         d->burst_cos = bc;
                         d->burst_sin = bs;
-                        chroma_gain = 2.04f * BURST_NOM_AMP / (d->bf_amp_ema + 1e-6f);
+                        chroma_gain = 2.12f * BURST_NOM_AMP / (d->bf_amp_ema + 1e-6f);
                         if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                         if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                         d->chroma_gain = chroma_gain;
@@ -1788,7 +1790,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                     }
                     d->burst_cos = bc;
                     d->burst_sin = bs;
-                    chroma_gain = 2.04f * BURST_NOM_AMP * inv_amp;
+                    chroma_gain = 2.12f * BURST_NOM_AMP * inv_amp;
                     if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                     if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                     d->chroma_gain = chroma_gain;
@@ -1833,7 +1835,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                     }
                     d->burst_cos = bc;
                     d->burst_sin = bs;
-                    chroma_gain = 2.04f * BURST_NOM_AMP * inv_amp;
+                    chroma_gain = 2.12f * BURST_NOM_AMP * inv_amp;
                     if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                     if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                     d->chroma_gain = chroma_gain;
