@@ -45,7 +45,13 @@ Before connecting the goggles, run `python3 tools/g2_host.py check --opendji /pa
 from the analog mod. This checks the local launcher syntax and default start
 options, required files, hook size and ELF target architectures. It does not
 run ADB, verify firmware compatibility or establish radio lock. Startup repeats
-these checks before selecting the device.
+the structural checks before selecting the device.
+
+The offline check prints the local hook size and SHA-256. To reproduce the
+OpenDJI reference, append `--expect-hook-sha256 fa67f44c1900bdf3e12232883822d74a3cf5b370153aead15972570db24eaec4`.
+With identical hook source at OpenDJI `0bc0f11`, ARM GCC 16.2.0 reproduced
+the 3,746-byte reference and 15.3.1 produced 3,742 bytes. A match establishes
+only the local hook identity. The packaged receiver is built separately.
 
 The G2 viewer checks that its workspace is on tmpfs and that it can create,
 unlink and write a scratch file before requesting the display. The ADB shell

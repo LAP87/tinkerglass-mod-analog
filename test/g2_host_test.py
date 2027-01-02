@@ -1,4 +1,5 @@
 """Offline transport and configuration checks. Never call ADB."""
+import hashlib
 from contextlib import redirect_stderr
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
@@ -89,6 +90,17 @@ class Companion(TestCase):
     def test_offline_check(self):
         root = self.companion_fixture()
         self.assertEqual(host.main(["check", "--opendji", str(root)]), 0)
+        self.assertFalse(self.calls)
+        self.launch.assert_not_called()
+
+    def test_offline_check_pins_hook_bytes(self):
+        root = self.companion_fixture()
+        args = ["check", "--opendji", str(root), "--expect-hook-sha256",
+                hashlib.sha256(b"fixture").hexdigest().upper()]
+        self.assertEqual(host.main(args), 0)
+        (root / "sdr/pigeon_rta7_hook.bin").write_bytes(b"changed")
+        with self.assertRaises(SystemExit):
+            host.main(args)
         self.assertFalse(self.calls)
         self.launch.assert_not_called()
 

@@ -15,6 +15,7 @@ with `g2_host.py stop` to restore stock Pigeon via `dji.sdrs_agent`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shlex
@@ -199,6 +200,11 @@ def check_receiver(launcher: Path) -> None:
 def cmd_check(args: argparse.Namespace) -> int:
     launcher = opendji_launcher(args)
     check_receiver(launcher)
+    hook = (launcher.parent / "pigeon_rta7_hook.bin").read_bytes()
+    digest = hashlib.sha256(hook).hexdigest()
+    print(f"Local Pigeon hook: {len(hook)} bytes, SHA-256 {digest}")
+    if args.expect_hook_sha256 is not None and digest != args.expect_hook_sha256.lower():
+        die("local Pigeon hook does not match the expected SHA-256")
     print(f"Offline companion check passed for {launcher} (no device contacted)")
     return 0
 
@@ -287,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("check", help="check local companion files without contacting ADB")
     sp.add_argument("--opendji", help="OpenDJI checkout (default: $ODJI_HOME or cwd)")
+    sp.add_argument("--expect-hook-sha256", help="require an exact local hook SHA-256")
     sp.set_defaults(func=cmd_check)
     sp = sub.add_parser("start", help="load volatile Pigeon images and start the Pigeon sender")
     common(sp)
