@@ -432,7 +432,7 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 
     d->burst_cos    = 1.0f;
     d->burst_sin    = 0.0f;
-    d->chroma_gain  = 0.424f;   /* 2.12 * BURST_NOM_AMP (20 IRE nominal) */
+    d->chroma_gain  = 0.466f;   /* 2.33 * BURST_NOM_AMP (20 IRE nominal) */
     d->field_len_hint = 0;
 
     /* Click threshold for D32-R2 mode: 2*pi*7 MHz / fs caps any legitimate
@@ -1764,7 +1764,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                         }
                         d->burst_cos = bc;
                         d->burst_sin = bs;
-                        chroma_gain = 2.12f * BURST_NOM_AMP / (d->bf_amp_ema + 1e-6f);
+                        chroma_gain = 2.33f * BURST_NOM_AMP / (d->bf_amp_ema + 1e-6f);
                         if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                         if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                         d->chroma_gain = chroma_gain;
@@ -1790,7 +1790,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                     }
                     d->burst_cos = bc;
                     d->burst_sin = bs;
-                    chroma_gain = 2.12f * BURST_NOM_AMP * inv_amp;
+                    chroma_gain = 2.33f * BURST_NOM_AMP * inv_amp;
                     if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                     if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                     d->chroma_gain = chroma_gain;
@@ -1835,7 +1835,7 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                     }
                     d->burst_cos = bc;
                     d->burst_sin = bs;
-                    chroma_gain = 2.12f * BURST_NOM_AMP * inv_amp;
+                    chroma_gain = 2.33f * BURST_NOM_AMP * inv_amp;
                     if (chroma_gain < CK_GAIN_MIN) chroma_gain = CK_GAIN_MIN;
                     if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
                     d->chroma_gain = chroma_gain;

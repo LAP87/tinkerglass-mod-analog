@@ -858,13 +858,15 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 #undef CORING_PUT
             }
                         {
-                /* 11-tap symmetric equaliser, flat to ~0.6 MHz, lifting the
-                 * 1.2-3 MHz mid band to compensate the comb/notch detail loss
-                 * while holding the 4.21 MHz boost and rolling off above
-                 * 4.5 MHz (DC gain ~1). */
-                const float eqc0 = 1.652215f, eqc1 = -0.224523f;
-                const float eqc2 = -0.236038f, eqc3 = 0.191135f;
-                const float eqc4 = -0.079316f, eqc5 = 0.022635f;
+                /* 11-tap symmetric equaliser, lifting 0.6 MHz relative to DC
+                 * and the 1.2-3 MHz mid band to compensate the comb/notch
+                 * detail loss while holding the 4.21 MHz boost and rolling off
+                 * above 4.5 MHz.  DC gain 0.996 anchors step/white levels
+                 * 0.4 % lower; high-frequency response matches the previous
+                 * filter to keep OSD/text ringing unchanged. */
+                const float eqc0 = 1.663689f, eqc1 = -0.221973f;
+                const float eqc2 = -0.240897f, eqc3 = 0.193227f;
+                const float eqc4 = -0.079859f, eqc5 = 0.015657f;
                 int xa = x0 < 5 ? 5 : x0;
                 if (xa > x1) xa = x1;
                 int xb = x1 > CVBS_OUT_W - 5 ? CVBS_OUT_W - 5 : x1;
@@ -983,12 +985,12 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     sum += C->ytmp[ai] - C->ytmp[ri];
                     mean[x] = sum * inv17;
                 }
-                const float32x4_t vcut = vdupq_n_f32(125.0f / 255.0f);
+                const float32x4_t vcut = vdupq_n_f32(122.0f / 255.0f);
                 const float32x4_t vsoftd = vdupq_n_f32(255.0f / 8.0f);
                 const float32x4_t vemax = vdupq_n_f32(28.0f / 255.0f);
                 const float32x4_t vesoft = vdupq_n_f32(255.0f / 8.0f);
                 const float32x4_t vnsoft = vdupq_n_f32(-255.0f / 8.0f);
-                const float32x4_t vwd_bias = vdupq_n_f32((125.0f / 255.0f) * (255.0f / 8.0f));
+                const float32x4_t vwd_bias = vdupq_n_f32((122.0f / 255.0f) * (255.0f / 8.0f));
                 const float32x4_t vwe_bias = vdupq_n_f32((28.0f / 255.0f) * (255.0f / 8.0f));
                 const float32x4_t vwrd_bias = vdupq_n_f32((150.0f / 255.0f) * (255.0f / 8.0f));
                 {
@@ -1000,7 +1002,7 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 if (in1 > 630) in1 = 630;
                 for (; x < in0; ++x) {
                     float32x4_t m = mean[x];
-                    if (vminvq_f32(m) >= 125.0f / 255.0f) {
+                    if (vminvq_f32(m) >= 122.0f / 255.0f) {
                         C->yv[x] = C->ytmp[x];
                         continue;
                     }
@@ -1055,7 +1057,7 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                         float32x4_t mb0 = pm[0], mb1 = pm[1];
                         float32x4_t mb2 = pm[2], mb3 = pm[3];
                         float32x4_t mmin = vminq_f32(vminq_f32(mb0, mb1), vminq_f32(mb2, mb3));
-                        if (vminvq_f32(mmin) >= 125.0f / 255.0f) {
+                        if (vminvq_f32(mmin) >= 122.0f / 255.0f) {
                             float32x4_t t0 = pyt[0], t1 = pyt[1];
                             float32x4_t t2 = pyt[2], t3 = pyt[3];
                             pyv[0] = t0; pyv[1] = t1; pyv[2] = t2; pyv[3] = t3;
@@ -1067,7 +1069,7 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     if (stop > in1 + 1) stop = in1 + 1;
                     for (; x < stop; ++x, ++pm, ++pyt, ++pyv) {
                         float32x4_t m = pm[0];
-                        if (vminvq_f32(m) >= 125.0f / 255.0f) {
+                        if (vminvq_f32(m) >= 122.0f / 255.0f) {
                             pyv[0] = pyt[0];
                             continue;
                         }
@@ -1102,7 +1104,7 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                 }
                 for (; x < x1; ++x) {
                     float32x4_t m = mean[x];
-                    if (vminvq_f32(m) >= 125.0f / 255.0f) {
+                    if (vminvq_f32(m) >= 122.0f / 255.0f) {
                         C->yv[x] = C->ytmp[x];
                         continue;
                     }
@@ -1194,11 +1196,11 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job, nb_ctx 
                     }
                 }
             }
-            /* Chroma coring deadzone 0.16..0.21: step-1 hatch cross-talk is
-             * <=0.11 while the least-saturated 75% bar is >=0.19, so neutral
-             * blotches are zeroed without dulling the bars even with the
-             * slightly higher 2.12 ACC chroma gain. */
-            const float lo2 = 0.16f * 0.16f, hi2 = 0.21f * 0.21f;
+            /* Chroma coring deadzone 0.176..0.231 (scaled with the 2.33 ACC):
+             * step-1 hatch cross-talk stays <=0.115 pre-gain while the
+             * least-saturated 75% bar is >=0.19, so neutral blotches are zeroed
+             * without dulling the bars. */
+            const float lo2 = 0.176f * 0.176f, hi2 = 0.231f * 0.231f;
             const float cinv = 1.0f / (hi2 - lo2);
             const float32x4_t vlo2 = vdupq_n_f32(lo2), vcinv = vdupq_n_f32(cinv);
             const uint32x4_t vopaque = vdupq_n_u32(0xff000000u);
