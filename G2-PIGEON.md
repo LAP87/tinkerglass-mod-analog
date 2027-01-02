@@ -207,8 +207,8 @@ configuration passes `--despiker neighbor` (wrapper default).
   `[0.4,50,101,152,203,254.6]` (<=1 code), bars 0.99-1.00; setup-off clean
   steps `18.2/65/113/159/207/254.6` and bars 1.03-1.05.  This is a
   converted-fixture decoder A/B, not a live N3 RF/display capture (N3 live A/B
-  blocked: charger mode, display off); optical glass-to-glass/tearing still
-  requires external measurement.
+  blocked: charger mode, display off); G3 live A/B was added 2027-01-02
+  below; optical glass-to-glass/tearing still requires external measurement.
   Live E3T measurements with two pixel workers (split 360, halo 52): daemon
   threads 22.5 % USB main (3.72 ms/field), 87.5 % worker 0 (14.49 ms/field),
   88.7 % worker 1 (14.68 ms/field), 69.8 % raw demod (11.56 ms/field);
@@ -224,6 +224,24 @@ configuration passes `--despiker neighbor` (wrapper default).
   `tg dev build --platform=zv900 --only=analog` artifacts: `analog_g2`
   44,752 B SHA-256 `fe55ab79...` and `analog_g2_daemon` 209,456 B SHA-256
   `11349e17...`.
+- **Live G3 A/B (LIVE + HOST, 2027-01-02).** G3 fw `01.00.1600` build
+  `38460` ran Tinkerglass `0.5.0-dev-5eb96739-4c1918ef` + analog `0.11.1`
+  (R1 5658 MHz NTSC, `video=1`, `sync=100`, `noise=0`, `-52 dB`, panel
+  1920x1080 59.95 Hz) on the same source. Live captures: G2 16 daemon canvas
+  frames (640x360 ARGB, pre-display) vs G3 13 panel frames (`tg dev snap`
+  1920x1080, 16:9/HUD-off for geometry match, downsampled; G3 defaults 4:3 /
+  HUD Center restored). G2 cleaner dark/neutral (stair channel spread 0 vs
+  5-10 codes; dark temporal MAD 0.0-0.74 vs 1.48-2.47; neutral p75 MAD 1.48
+  vs 1.98; RGB spread 0.26 vs 2.31) and sharper in 2.4-4.2 MHz multiburst
+  (`1.000/0.959/0.934/0.944/0.954/0.708` vs
+  `1.000/0.969/0.915/0.886/0.824/0.643`). G3 live bars are more saturated on
+  yellow/cyan/blue (`.960/1.109/1.027/1.071/1.079/1.093` vs G2 live
+  `.748/.891/1.013/1.047/1.033/1.034` spread/191; G2 Pigeon `snr_db=19`,
+  offline fixture G2 `.90/1.03`), while G2 bars are closer to ideal 1.0 on
+  cyan/green/magenta/red/blue. G3 default 4:3 preserves source aspect; G3
+  16:9 matches G2's 16:9 fill. G2 capture is pre-display canvas and G3
+  post-display panel (cubic scaler, default temporal/grain filters, stock
+  overlays), not an optical/frame-aligned A/B.
 - **Latency boundary.** The in-place strip path's measured software
   ready-to-push latency is sub-millisecond; with the measured display
   band-age delta (+0.28-0.35 ms/band; display main 20.0 -> 20.8 %, `scale_us`
