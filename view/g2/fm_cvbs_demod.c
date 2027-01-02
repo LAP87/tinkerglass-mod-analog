@@ -662,6 +662,7 @@ static void pq_finish_field_noise(fm_cvbs_demod_t *d)
 void fm_cvbs_set_pq_mode(fm_cvbs_demod_t *d, cvbs_pq_mode_t mode)
 {
     if (mode != CVBS_PQ_SHARP && mode != CVBS_PQ_RESCUE) mode = CVBS_PQ_AUTO;
+    fm_cvbs_flush_fb(d);
     d->pq_mode = mode;
     d->pq_noise_acc = 0.0f;
     d->pq_noise_lines = 0;
@@ -693,6 +694,11 @@ void fm_cvbs_set_ntsc_setup(fm_cvbs_demod_t *d, int on)
 void fm_cvbs_set_std(fm_cvbs_demod_t *d, cvbs_std_t std)
 {
     if (std != CVBS_STD_NTSC && std != CVBS_STD_PAL) std = CVBS_STD_AUTO;
+    /* A partial pixel batch still indexes the old standard's lookup tables. */
+    if (d->seq_valid && std != CVBS_STD_AUTO && std != d->detected_std)
+        fm_cvbs_reset_line(d);
+    else
+        fm_cvbs_flush_fb(d);
     d->force_std = std;
     if (std == CVBS_STD_AUTO) {
         deemph_reset_state(d);
@@ -796,6 +802,7 @@ static void fm_cvbs_gap(fm_cvbs_demod_t *d)
         fm_cvbs_reset_line(d);
         return;
     }
+    fm_cvbs_flush_fb(d);
     pub_notify(d, FM_CVBS_PUB_ABORT);
     float nls = fm_eff_line_samples(d);
     if (!(nls > 1.0f)) nls = (float)(d->sample_rate_hz ? d->sample_rate_hz : 15360000u) / 15625.0f;
@@ -847,6 +854,7 @@ static void fm_cvbs_gap(fm_cvbs_demod_t *d)
 
 void fm_cvbs_reset_line(fm_cvbs_demod_t *d)
 {
+    fm_cvbs_flush_fb(d);
     pub_notify(d, FM_CVBS_PUB_ABORT);
     discard_coverage(d);
     gap_state_reset(d);
@@ -1867,8 +1875,6 @@ static __attribute__((noinline)) void decode_scanline(fm_cvbs_demod_t *d)
                   y, d->frames_completed);
         d->chroma_hist = 0;
         d->chroma_stage = chroma_stage_for(d->est_snr_db, d->chroma_stage);
-        d->row_written[y] = 1;
-        d->row_queued[y] = 1;
         return;
     }
 #endif
@@ -2481,9 +2487,14 @@ static void gap_suspect_decode(fm_cvbs_demod_t *d)
             for (int x = 0; x < CVBS_OUT_W; x++) save[x] = row[x];
         }
     }
+    if (slot >= 0) {
+        d->gap_sus_written[slot] = 0;
+        d->gap_sus_decoding = 1;
+    }
     decode_scanline(d);
     if (slot >= 0) {
-        d->gap_sus_written[slot] = d->row_written[y];
+        d->gap_sus_decoding = 0;
+        d->gap_sus_written[slot] |= d->row_written[y];
         d->row_written[y] = 0;
         d->gap_sus_n++;
     }

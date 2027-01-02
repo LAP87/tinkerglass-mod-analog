@@ -282,6 +282,8 @@ static __attribute__((noinline)) void pixel_batch(const cvbs_batch *job)
                 float32x4_t m1 = vfmaq_f32(u1 * u1, v1, v1);
                 float32x4_t sc = vmaxq_f32(vminq_f32((vmaxq_f32(m0, m1) - vlo2) * vcinv, vone), zero);
                 sc = sc * sc * (3.0f - 2.0f * sc);
+                /* The line comb can mix the previous row into a killed lane. */
+                sc *= uc_mask;
                 u0 *= sc; v0 *= sc; u1 *= sc; v1 *= sc;
                 float32x4_t y0 = g_nb_yv[x], y1 = g_nb_yv[x + 1];
                 uint32x4_t red   = byte4(vfmaq_n_f32(y0, v0, 1.140f));
@@ -686,5 +688,11 @@ static void queue_row(fm_cvbs_demod_t *d, uint32_t *dst, float blank,
     job->parity[k] = d->field_parity & 1;
     job->field_id[k] = field_id;
     for (int i = 0; i < d->px_min_len; ++i) job->samples[k][i] = d->line_buf[i];
+    /* Submission can invoke the row hook inline, including the fourth row. */
+    if (d->gap_sus_decoding)
+        d->gap_sus_written[d->gap_sus_n] = 1;
+    else
+        d->row_written[row_y] = 1;
+    d->row_queued[row_y] = 1;
     if (job->count == 4) submit_batch();
 }
