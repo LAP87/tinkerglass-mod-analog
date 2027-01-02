@@ -261,6 +261,12 @@ configuration passes `--despiker neighbor` (wrapper default).
   p95 22.08-22.17 / worst 24.74-24.99 ms at the measured 9.992 ms panel
   (0 rows >25 ms); optical glass-to-glass below 25 ms still requires
   synchronized high-speed camera/photodiode measurements.
+- **Display scan-guard units (2027-01-02).** `view/g2/g2_display.c` now
+  converts the elapsed microsecond vsync delta to nanoseconds before
+  comparing it with the 8.986 us/row panel thresholds; previously the
+  rolling-strip guard never fired at the 100 Hz panel rate. Keep the
+  full-frame path (`g2-video0-nostrip`) as the comparison baseline until
+  rolling strips are re-checked live after this correction.
 
 ## Why the host step remains
 

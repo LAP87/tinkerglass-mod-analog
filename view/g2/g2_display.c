@@ -1999,12 +1999,14 @@ static void *g2v_worker_main(void *arg)
                     if (g_have_on_vsync && last_v && period &&
                         __atomic_load_n(&g_vsync_dt_n, __ATOMIC_RELAXED) > 0 &&
                         now_u >= last_v && now_u - last_v < 2ULL * period) {
-                        uint64_t since = (now_u - last_v) % period;
+                        /* now_u/last_v/period are microseconds; the panel timing
+                         * constants below are nanoseconds. */
+                        uint64_t since_ns = ((now_u - last_v) % period) * 1000ULL;
                         const uint64_t blank_ns = 16ULL * 8986ULL;
                         const uint64_t row_ns = 8986ULL;
                         const uint64_t active_ns = 1080ULL * row_ns;
-                        if (since >= blank_ns && since - blank_ns < active_ns) {
-                            scan_row = (uint32_t)((since - blank_ns) / row_ns);
+                        if (since_ns >= blank_ns && since_ns - blank_ns < active_ns) {
+                            scan_row = (uint32_t)((since_ns - blank_ns) / row_ns);
                             have_scan = 1;
                         }
                     }
