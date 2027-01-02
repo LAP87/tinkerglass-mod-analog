@@ -26,6 +26,11 @@ static void put(int dir, const char *name)
 
 int main(void)
 {
+    assert(!strcmp(g2v_standard_arg("auto"), "--auto"));
+    assert(!strcmp(g2v_standard_arg("ntsc"), "--ntsc"));
+    assert(!strcmp(g2v_standard_arg("pal"), "--pal"));
+    assert(!strcmp(g2v_standard_arg(""), "--ntsc"));
+    assert(!strcmp(g2v_standard_arg("autoX"), "--ntsc"));
     const int exits[] = {0, 2, 3, 4, 5, 127};
     for (unsigned i = 0; i < sizeof exits / sizeof exits[0]; ++i) {
         pid_t child = fork();

@@ -128,6 +128,16 @@ class Companion(TestCase):
         self.assertEqual(argv[argv.index("--transport") + 1], "7")
         self.assertIsNone(self.upload)
 
+    def test_auto_video_format_reaches_viewer_config(self):
+        root = self.companion_fixture()
+        for name in host.STOCK_IMAGES:
+            (root / name).write_bytes(b"fixture")
+        self.assertEqual(host.main(["start", "--opendji", str(root), "--vendor-dir", str(root),
+                                    "--out-imgs", str(root / "out"), "--std", "auto"]), 0)
+        self.assertEqual(self.upload, "custom=42\nstandard=auto\nfreq_mhz=5658\n")
+        argv = self.launch.call_args.args[0]
+        self.assertEqual(argv[argv.index("--std") + 1], "auto")
+
     def test_incomplete_or_wrong_target_stops_before_adb(self):
         root = self.companion_fixture()
         sdr = root / "sdr"

@@ -48,6 +48,14 @@ userdata.
        --transport <g2-adb-transport> --freq 5658 --std ntsc
    ```
 
+   The default is NTSC. For an unknown camera format, `--std auto` lets the
+   decoder use field line counts to choose NTSC or PAL. The viewer reads the
+   setting when it starts the receiver. Reopen Analog FPV if the receiver
+   was already running. The companion normally writes persistent app settings.
+   With `--no-config` the viewer keeps its existing settings. Check the
+   detected standard after sync settles and verify motion and color on the
+   panel. A frame count alone cannot verify the standard.
+
    Without `--vendor-dir`, the companion pulls the unit's stock
    `/vendor/modem_firmware/pigeon/{normal,cp,info}.img` read-only into a local
    output directory and patches them against the unit's own active CP

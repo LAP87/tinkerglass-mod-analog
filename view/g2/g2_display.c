@@ -2407,7 +2407,7 @@ static int g2v_daemon_start(const char *run_dir, const char *ipc_dir, char *usb)
         g2v_read_kv(conf, "freq_mhz", freq, sizeof freq);
         g2v_read_kv(conf, "standard", std, sizeof std);
     }
-    const char *std_arg = !strcmp(std, "pal") ? "--pal" : "--ntsc";
+    const char *std_arg = g2v_standard_arg(std);
     char *argv[] = { bin, "--phase-i8", "--strips", "8", "--freq", freq,
                      std_arg, "--pq", "sharp", "--deemph", "off", "--despiker", "neighbor",
                      "--dir", (char *)ipc_dir, usb, NULL };

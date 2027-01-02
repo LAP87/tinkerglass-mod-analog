@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -11,6 +12,14 @@
 #include <linux/magic.h>
 #include <sys/vfs.h>
 #endif
+
+/* Keep the existing NTSC default for missing or unrecognized settings. */
+static inline const char *g2v_standard_arg(const char *value)
+{
+    if (!strcmp(value, "auto")) return "--auto";
+    if (!strcmp(value, "pal")) return "--pal";
+    return "--ntsc";
+}
 
 /* This is the viewer's own access check. A shell's permissions are independent.
  * Unlink the scratch file before writing so a stopped viewer leaves no data. */

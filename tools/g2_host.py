@@ -291,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("start", help="load volatile Pigeon images and start the Pigeon sender")
     common(sp)
     sp.add_argument("--freq", type=int, default=5658, help="5.8 GHz channel frequency in MHz (default 5658)")
-    sp.add_argument("--std", choices=("ntsc", "pal"), default="ntsc")
+    sp.add_argument("--std", choices=("ntsc", "pal", "auto"), default="ntsc",
+                    help="Video standard on receiver startup. Use auto to diagnose an unknown camera format.")
     sp.add_argument("--vendor-dir", type=Path, help="directory with stock normal.img, cp.img, info.img")
     sp.add_argument("--cp-img", type=Path, help="unit's own active cp.img (auto-detected by OpenDJI patcher)")
     sp.add_argument("--rf-gain", type=int, help="optional fixed RF gain copy (pulls /cali rf_nvram read-only)")
