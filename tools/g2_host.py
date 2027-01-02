@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -109,7 +110,7 @@ def write_analog_conf(args: argparse.Namespace, adb: list[str], freq: int, std: 
 def ensure_vendor_dir(args: argparse.Namespace, adb: list[str], out_imgs: Path) -> Path:
     if args.vendor_dir:
         vd = Path(args.vendor_dir)
-        missing = [n for n in STOCK_IMAGES if not (vd / n).is_file()]
+        missing = [n for n in STOCK_IMAGES if not (vd / n).is_file() or not (vd / n).stat().st_size]
         if missing:
             die(f"--vendor-dir {vd} is missing {', '.join(missing)}")
         return vd
@@ -118,11 +119,16 @@ def ensure_vendor_dir(args: argparse.Namespace, adb: list[str], out_imgs: Path) 
     missing = []
     for name in STOCK_IMAGES:
         dest = vd / name
-        if not dest.is_file():
+        if not dest.is_file() or not dest.stat().st_size:
             print(f"[g2_host] pulling read-only {STOCK_VENDOR_DIR}/{name} -> {dest}")
-            r = run(adb + ["pull", f"{STOCK_VENDOR_DIR}/{name}", str(dest)], check=False, capture=True)
-            if r.returncode != 0 or not dest.is_file():
-                missing.append(name)
+            # An interrupted pull must never be reused as the cached input.
+            with tempfile.TemporaryDirectory(dir=vd) as tmp:
+                part = Path(tmp) / name
+                r = run(adb + ["pull", f"{STOCK_VENDOR_DIR}/{name}", str(part)], check=False, capture=True)
+                if r.returncode != 0 or not part.is_file() or not part.stat().st_size:
+                    missing.append(name)
+                else:
+                    part.replace(dest)
     if missing:
         die("could not pull stock Pigeon images from the goggles: " + ", ".join(missing)
             + " (pass --vendor-dir with the unit's stock normal.img, cp.img and info.img)")
@@ -144,22 +150,65 @@ def opendji_launcher(args: argparse.Namespace) -> Path:
     launcher = root / "sdr" / "g2_analog_start.sh"
     if not os.access(launcher, os.X_OK):
         die("OpenDJI launcher is not executable")
-    # Check the interface before starting ADB or modifying an existing config.
-    script = launcher.read_text()
-    required = ["--transport", "--pigeon-only", "--phase-i8", "--strips"]
-    missing = [opt for opt in required if opt not in script]
+    # Parse case labels. Flags in help text do not establish support.
+    if subprocess.run(["bash", "-n", str(launcher)], env={"PATH": os.defpath}).returncode:
+        die("invalid OpenDJI launcher syntax")
+    labels = re.findall(r"^[ \t]*(--[\w-]+(?:\|--[\w-]+)*)\)", launcher.read_text(), re.M)
+    options = {opt for label in labels for opt in label.split("|")}
+    cmd = getattr(args, "cmd", "start")
+    required = ["--transport"]
+    if cmd in ("status", "stop"):
+        required.append("--" + cmd)
+        if cmd == "stop":
+            required.append("--pigeon-only")
+    else:
+        required += ["--pigeon-only", "--phase-i8", "--strips", "--std", "--freq",
+                     "--vendor-dir", "--out-imgs"]
+        if not getattr(args, "no_lock_5g8_search", False):
+            required.append("--lock-5g8-search")
+    missing = [opt for opt in required if opt not in options]
     if missing:
         die("incompatible OpenDJI companion, missing " + ", ".join(missing))
     return launcher
 
 
+def check_receiver(launcher: Path) -> None:
+    """Validate local inputs before selecting a transport or writing analog.conf."""
+    sdr = launcher.parent
+    tools = sdr.parent / "tools" / "pigeon"
+    for path in (sdr / "pigeon_bringup.py", tools / "pigeon_patch_analog.py",
+                 tools / "pigeon_repack.py", tools / "pigeon_unpack.py"):
+        if not path.is_file() or not path.stat().st_size:
+            die(f"missing companion source {path}")
+    hook = sdr / "pigeon_rta7_hook.bin"
+    if not hook.is_file() or not 0 < hook.stat().st_size <= 4096:
+        die(f"missing or invalid companion artifact {hook}")
+    # ELF class, little-endian byte order, version and e_machine.
+    for name, bits, machine in (("pigeon_iq_tx", 1, 40), ("pigeon_adb", 2, 183),
+                                ("pigeon_sdr_daemon", 2, 183)):
+        path = sdr / name
+        if not path.is_file():
+            die(f"missing companion binary {path}")
+        with path.open("rb") as stream:
+            header = stream.read(64)
+        if (len(header) != 64 or header[:7] != b"\x7fELF" + bytes((bits, 1, 1))
+                or int.from_bytes(header[18:20], "little") != machine):
+            die(f"invalid ELF header or wrong architecture for {path}")
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    launcher = opendji_launcher(args)
+    check_receiver(launcher)
+    print(f"Offline companion check passed for {launcher} (no device contacted)")
+    return 0
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     launcher = opendji_launcher(args)
+    check_receiver(launcher)
     adb = adb_prefix(args)
     out_imgs = Path(args.out_imgs).expanduser().resolve()
     out_imgs.mkdir(parents=True, exist_ok=True)
-    if not args.no_config:
-        write_analog_conf(args, adb, args.freq, args.std.lower())
     argv = [str(launcher), "--pigeon-only", "--phase-i8", "--strips", "8",
             "--freq", str(args.freq), "--std", args.std.lower(), "--out-imgs", str(out_imgs)]
     if args.skip_bringup:
@@ -167,6 +216,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     else:
         vd = ensure_vendor_dir(args, adb, out_imgs)
         argv += ["--vendor-dir", str(vd)]
+    if not args.no_config:
+        write_analog_conf(args, adb, args.freq, args.std.lower())
     if args.cp_img:
         argv += ["--cp-img", str(Path(args.cp_img).expanduser().resolve())]
     if args.rf_gain is not None:
@@ -192,8 +243,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         die("G2 disconnected before companion launch")
     rc = subprocess.call(argv)
     if rc == 0:
-        print("[g2_host] Pigeon stream started. Open Analog FPV on the goggles"
-              " (tg dev open analog --adb) if it is not already running.")
+        print("[g2_host] Companion returned success. Open Analog FPV and check"
+              " receiver status for live samples and video lock.")
     return rc
 
 
@@ -234,6 +285,9 @@ def common(p: argparse.ArgumentParser) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("check", help="check local companion files without contacting ADB")
+    sp.add_argument("--opendji", help="OpenDJI checkout (default: $ODJI_HOME or cwd)")
+    sp.set_defaults(func=cmd_check)
     sp = sub.add_parser("start", help="load volatile Pigeon images and start the Pigeon sender")
     common(sp)
     sp.add_argument("--freq", type=int, default=5658, help="5.8 GHz channel frequency in MHz (default 5658)")

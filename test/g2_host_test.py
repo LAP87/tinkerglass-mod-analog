@@ -63,6 +63,86 @@ class Companion(TestCase):
         self.assertFalse(self.calls)
         self.launch.assert_not_called()
 
+    def companion_fixture(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        sdr = root / "sdr"
+        sdr.mkdir()
+        tools = root / "tools/pigeon"
+        tools.mkdir(parents=True)
+        for path in [sdr / "pigeon_bringup.py", tools / "pigeon_patch_analog.py",
+                     tools / "pigeon_repack.py", tools / "pigeon_unpack.py"]:
+            path.write_text("# fixture\n")
+        flags = ("transport", "phase-i8", "pigeon-only", "strips", "std", "freq",
+                 "vendor-dir", "out-imgs", "lock-5g8-search", "stop|--restore", "status")
+        launcher = sdr / "g2_analog_start.sh"
+        launcher.write_text("case $1 in\n" + "".join(f"--{f}) : ;;\n" for f in flags) + "esac\n")
+        launcher.chmod(0o700)
+        (sdr / "pigeon_rta7_hook.bin").write_bytes(b"fixture")
+        for name, bits, machine in [("pigeon_iq_tx", 1, 40), ("pigeon_adb", 2, 183),
+                                    ("pigeon_sdr_daemon", 2, 183)]:
+            header = bytearray(64)
+            header[:7] = b"\x7fELF" + bytes((bits, 1, 1))
+            header[18] = machine
+            (sdr / name).write_bytes(header)
+        return root
+
+    def test_offline_check(self):
+        root = self.companion_fixture()
+        self.assertEqual(host.main(["check", "--opendji", str(root)]), 0)
+        self.assertFalse(self.calls)
+        self.launch.assert_not_called()
+
+    def test_commented_option_is_not_support(self):
+        root = self.companion_fixture()
+        path = root / "sdr/g2_analog_start.sh"
+        path.write_text(path.read_text().replace("--strips)", "# --strips)"))
+        with self.assertRaises(SystemExit):
+            host.main(["start", "--opendji", str(root)])
+        self.assertFalse(self.calls)
+
+    def test_missing_input_preserves_config(self):
+        root = self.companion_fixture()
+        with self.assertRaises(SystemExit):
+            host.main(["start", "--opendji", str(root), "--vendor-dir", str(root),
+                       "--out-imgs", str(root / "out")])
+        self.assertIsNone(self.upload)
+        self.launch.assert_not_called()
+
+    def test_interrupted_pull_never_becomes_cached_input(self):
+        def interrupted(argv, **kwargs):
+            Path(argv[-1]).write_bytes(b"partial")
+            return SimpleNamespace(returncode=1)
+        root = self.companion_fixture()
+        with patch.object(host, "run", interrupted), self.assertRaises(SystemExit):
+            host.ensure_vendor_dir(SimpleNamespace(vendor_dir=None), ["adb", "-t", "7"], root)
+        self.assertEqual(list((root / "vendor_stock").iterdir()), [])
+
+    def test_start_pins_companion_to_verified_transport(self):
+        root = self.companion_fixture()
+        for name in host.STOCK_IMAGES:
+            (root / name).write_bytes(b"fixture")
+        self.assertEqual(host.main(["start", "--opendji", str(root), "--vendor-dir", str(root),
+                                    "--out-imgs", str(root / "out"), "--no-config"]), 0)
+        argv = self.launch.call_args.args[0]
+        self.assertEqual(argv[1:5], ["--pigeon-only", "--phase-i8", "--strips", "8"])
+        self.assertEqual(argv[argv.index("--transport") + 1], "7")
+        self.assertIsNone(self.upload)
+
+    def test_incomplete_or_wrong_target_stops_before_adb(self):
+        root = self.companion_fixture()
+        sdr = root / "sdr"
+        tx = sdr / "pigeon_iq_tx"
+        for data in ((sdr / "pigeon_adb").read_bytes(), b"\x7fELF", None):
+            if data is None:
+                tx.unlink()
+            else:
+                tx.write_bytes(data)
+            with self.assertRaises(SystemExit):
+                host.main(["start", "--opendji", str(root)])
+            self.assertFalse(self.calls)
+        for cmd in ("stop", "status"):
+            self.assertEqual(host.main([cmd, "--opendji", str(root)]), 0)
+
     def test_changed_target(self):
         adb = host.adb_prefix(self.args)
         self.devices["7"] = "e3t_zv902"

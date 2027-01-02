@@ -18,6 +18,12 @@ The working host tools and full bench record live in OpenDJI branch
 
 ## Using G2 analog with Tinkerglass
 
+Before connecting the goggles, run `python3 tools/g2_host.py check --opendji /path/to/OpenDJI`
+from the analog mod. This checks the local launcher syntax and default start
+options, required files, hook size and ELF target architectures. It does not
+run ADB, verify firmware compatibility or establish radio lock. Startup repeats
+these checks before selecting the device.
+
 1. Install Tinkerglass on the G2 and make sure this `analog` mod (`zv900` in
    `platforms`) is installed. Open **Analog FPV** on the goggles (or
    `tg dev open analog --adb`). The mod starts `analog_g2`, which owns the
