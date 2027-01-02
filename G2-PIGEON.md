@@ -24,6 +24,15 @@ options, required files, hook size and ELF target architectures. It does not
 run ADB, verify firmware compatibility or establish radio lock. Startup repeats
 these checks before selecting the device.
 
+The G2 viewer checks that its workspace is on tmpfs and that it can create,
+unlink and write a scratch file before requesting the display. The ADB shell
+and the running app can have different permissions. A failed workspace check
+leaves the display with DJI. Missing Pigeon USB remains a waiting state.
+If the receiver fails to execute or cannot open, size or map the video buffer,
+the viewer requests display release and exits with an error. These checks cover
+the video workspace only. TinkerGlass installation files and settings use
+userdata.
+
 1. Install Tinkerglass on the G2 and make sure this `analog` mod (`zv900` in
    `platforms`) is installed. Open **Analog FPV** on the goggles (or
    `tg dev open analog --adb`). The mod starts `analog_g2`, which owns the

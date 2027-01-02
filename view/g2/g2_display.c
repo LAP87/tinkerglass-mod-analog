@@ -830,8 +830,7 @@ static int g_last_pop_idx = -1;
 static pthread_mutex_t g_buf_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g2v_mono_us64(void);
 static char g_run_dir[256], g_ipc_dir[256], g_cmd_path[320];
-static void g2v_daemon_start(const char *run_dir, const char *ipc_dir);
-static void g2v_daemon_ensure(const char *run_dir, const char *ipc_dir);
+static int g2v_daemon_ensure(const char *run_dir, const char *ipc_dir);
 
 static uint32_t g_strip_shadow[ODJI_CANVAS_PIXELS];
 static uint64_t g_strip_master_ver[G2V_PAIR_ROWS];
@@ -1312,12 +1311,11 @@ static int g2v_poll_exit(void)
     return 0;
 }
 
-static void *g2v_worker_main(void *arg)
+static int g2v_worker_main(void)
 {
-    (void)arg;
     if (g2v_take_lease() < 0) {
         g2v_log("could not hide the stock GUI through core.display");
-        return NULL;
+        return 1;
     }
 
     void *lib_fb  = dlopen("libduml_fb.so", RTLD_LAZY | RTLD_GLOBAL);
@@ -1346,7 +1344,7 @@ static void *g2v_worker_main(void *arg)
         !p_push || !p_attach_ion || !p_attach_disp) {
         g2v_log("missing HAL/FB symbols");
         g2v_release_lease();
-        return NULL;
+        return 1;
     }
     g2v_hal_dev_t devs[3];
     memset(devs, 0, sizeof devs);
@@ -1355,7 +1353,7 @@ static void *g2v_worker_main(void *arg)
     if (p_hal_init(devs) != 0) {
         g2v_log("HAL initialize failed");
         g2v_release_lease();
-        return NULL;
+        return 1;
     }
     uint32_t zero = 0;
     void *dev = NULL, *inst = NULL;
@@ -1363,7 +1361,7 @@ static void *g2v_worker_main(void *arg)
         p_disp_open(dev, &inst, 0) != 0 || !inst) {
         g2v_log("display open failed");
         g2v_release_lease();
-        return NULL;
+        return 1;
     }
     g_disp_handle = inst;
     g_push_direct = p_push;
@@ -1437,9 +1435,9 @@ static void *g2v_worker_main(void *arg)
         }
     }
     if (!alloc_ok) {
-        g2v_log("NV12 allocation failed after retry; leaving legacy path active");
+        g2v_log("NV12 allocation failed after retry; returning the display to DJI");
         g2v_free_frames(p_fb_free);
-        return NULL;
+        return 1;
     }
 
     int plane = G2V_PLANE_VIDEO0;
@@ -1451,9 +1449,10 @@ static void *g2v_worker_main(void *arg)
     g2v_log("aquire_plane(VIDEO0) rc=%d plane_id=%d inst=%p", arc, plane, inst);
     if (arc != 0 || plane != G2V_PLANE_VIDEO0) {
         if (arc == 0 && p_release) p_release(inst, plane);
-        g2v_log("VIDEO0 unavailable (rc=%d plane=%d); leaving legacy path active",
+        g2v_log("VIDEO0 unavailable (rc=%d plane=%d); returning the display to DJI",
                 arc, plane);
-        goto cleanup_mem;
+        g2v_free_frames(p_fb_free);
+        return 1;
     }
 
     if (p_blend) {
@@ -1522,9 +1521,13 @@ static void *g2v_worker_main(void *arg)
     uint32_t prep_gen = 0;
     uint32_t prep_dirty = 0;
 
+    int result = 0;
     while (g_run) {
         if (g2v_poll_exit()) { g_run = 0; break; }
-        g2v_daemon_ensure(g_run_dir, g_ipc_dir);
+        if (g2v_daemon_ensure(g_run_dir, g_ipc_dir) < 0) {
+            result = 1;
+            break;
+        }
         uint64_t now = g2v_mono_us64();
         if (now >= next_flag_check_us) {
             next_flag_check_us = now + 200000ULL;
@@ -2251,9 +2254,8 @@ static void *g2v_worker_main(void *arg)
     if (shm) munmap((void *)(uintptr_t)shm, shm_map_size);
     if (p_release) p_release(inst, plane);
 
-cleanup_mem:
     g2v_free_frames(p_fb_free);
-    return NULL;
+    return result;
 }
 
 static void g2v_build_paths(const char *dir)
@@ -2385,20 +2387,18 @@ static void g2v_pin_cpu(int cpu)
 #endif
 }
 
-static void g2v_daemon_start(const char *run_dir, const char *ipc_dir)
+static int g2v_daemon_start(const char *run_dir, const char *ipc_dir, char *usb)
 {
     char self[512], bin[560];
     ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (n <= 0) return;
+    if (n <= 0 || n == (ssize_t)sizeof self - 1) {
+        g2v_log("cannot resolve the receiver executable path");
+        return -1;
+    }
     self[n] = 0;
     char *base = strrchr(self, '/');
-    if (!base) return;
+    if (!base) return -1;
     snprintf(bin, sizeof bin, "%.*s/analog_g2_daemon", (int)(base - self), self);
-    char usb[128];
-    if (g2v_find_pigeon(usb, sizeof usb) < 0) {
-        g2v_log("no Pigeon USB device (2ca3:5002) found; run the G2 host bringup first");
-        return;
-    }
     char freq[32] = "5658", std[16] = "ntsc";
     char conf[512];
     const char *data = getenv("TG_DATA_DIR");
@@ -2425,26 +2425,35 @@ static void g2v_daemon_start(const char *run_dir, const char *ipc_dir)
         execv(bin, argv);
         _exit(127);
     }
-    if (pid > 0) g_daemon_pid = pid;
+    if (pid < 0) {
+        g2v_log("cannot start receiver (%s)", strerror(errno));
+        return -1;
+    }
+    g_daemon_pid = pid;
+    return 0;
 }
 
 /* Start the Pigeon stream daemon when the host companion brings Pigeon up
  * after the mod was opened, and restart it if the volatile Pigeon image is
  * reloaded (the USB devnode changes). */
-static void g2v_daemon_ensure(const char *run_dir, const char *ipc_dir)
+static int g2v_daemon_ensure(const char *run_dir, const char *ipc_dir)
 {
     uint64_t now = g2v_mono_us64();
-    if (now - g_daemon_retry_us < 1000000ULL) return;
+    if (now - g_daemon_retry_us < 1000000ULL) return 0;
     g_daemon_retry_us = now;
     if (g_daemon_pid > 0) {
         int st = 0;
-        if (!g2v_daemon_finished(g_daemon_pid, &st)) return;
-        g2v_log("daemon exited (status=%d); waiting for Pigeon", st);
+        if (!g2v_daemon_finished(g_daemon_pid, &st)) return 0;
         g_daemon_pid = -1;
+        if (g2v_local_start_error(st)) {
+            g2v_log("receiver startup failed (exit=%d), releasing display", WEXITSTATUS(st));
+            return -1;
+        }
+        g2v_log("daemon exited (status=%d); waiting for Pigeon", st);
     }
     char usb[128];
-    if (g2v_find_pigeon(usb, sizeof usb) < 0) return;
-    g2v_daemon_start(run_dir, ipc_dir);
+    if (g2v_find_pigeon(usb, sizeof usb) < 0) return 0;
+    return g2v_daemon_start(run_dir, ipc_dir, usb);
 }
 
 static void g2v_daemon_stop(void)
@@ -2477,10 +2486,19 @@ int main(void)
     }
     snprintf(g_run_dir, sizeof g_run_dir, "%s", run);
     snprintf(g_ipc_dir, sizeof g_ipc_dir, "%s/tinkerglass-analog", TG_PATH_RAM_TMP);
-    if (mkdir(g_ipc_dir, 0755) < 0 && errno != EEXIST) return 1;
+    struct statfs parent;
+    if (statfs(TG_PATH_RAM_TMP, &parent) < 0 || parent.f_type != TMPFS_MAGIC) {
+        fprintf(stderr, "analog_g2: cannot confirm RAM storage at %s\n", TG_PATH_RAM_TMP);
+        return 1;
+    }
+    if (mkdir(g_ipc_dir, 0755) < 0 && errno != EEXIST) {
+        fprintf(stderr, "analog_g2: cannot create %s (%s)\n", g_ipc_dir, strerror(errno));
+        return 1;
+    }
     int session = g2v_session_acquire(g_ipc_dir);
     if (session < 0) {
-        fprintf(stderr, "analog_g2: receiver busy or IPC directory unavailable\n");
+        if (errno == EWOULDBLOCK) fprintf(stderr, "analog_g2: receiver already in use\n");
+        else fprintf(stderr, "analog_g2: receiver workspace %s unavailable (%s)\n", g_ipc_dir, strerror(errno));
         return 1;
     }
     snprintf(g_cmd_path, sizeof g_cmd_path, "%s/analog.cmd", g_ipc_dir);
@@ -2496,7 +2514,7 @@ int main(void)
     g_key_fd = open(kp, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     g2v_pin_cpu(2);
     g_run = 1;
-    g2v_worker_main(NULL);
+    int result = g2v_worker_main();
     g_run = 0;
     g2v_daemon_stop();
     g2v_cpu_restore();
@@ -2504,7 +2522,7 @@ int main(void)
     g2v_release_lease();
     g2v_log_flush(500);
     close(session);
-    return 0;
+    return result;
 }
 
 #endif /* ODJI_G2_VIDEO0_TEST */

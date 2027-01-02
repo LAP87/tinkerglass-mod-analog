@@ -899,7 +899,11 @@ static int run_raw_daemon(const char *usb_path, const char *odji_dir,
     if (shm_fd < 0) { log_str("open sdr-canvas.shm failed\n"); return 2; }
     const i64 shm_size = g_raw_strip_bands
         ? (i64)sizeof(odji_canvas_shm_ext_t) : (i64)sizeof(odji_canvas_shm_t);
-    sc2(SYS_ftruncate, shm_fd, shm_size);
+    if (sc2(SYS_ftruncate, shm_fd, shm_size) < 0) {
+        log_str("cannot size sdr-canvas.shm\n");
+        sc1(SYS_close, shm_fd);
+        return 3;
+    }
     i64 shm_map = sc6(SYS_mmap, 0, shm_size,
                       PROT_RW, MAP_SHARED, shm_fd, 0);
     if (shm_map < 0 && shm_map > -4096) { log_str("mmap sdr-canvas.shm failed\n"); return 3; }

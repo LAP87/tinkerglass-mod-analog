@@ -853,7 +853,11 @@ int c_main(int argc, char **argv) {
     path_join(shmp, sizeof(shmp), odji_dir, "sdr-canvas.shm");
     int shm_fd = (int)sc4(SYS_openat, AT_FDCWD, (i64)shmp, O_RDWR | O_CREAT, 0666);
     if (shm_fd < 0) { log_str("open sdr-canvas.shm failed\n"); return 2; }
-    sc2(SYS_ftruncate, shm_fd, (i64)sizeof(odji_canvas_shm_t));
+    if (sc2(SYS_ftruncate, shm_fd, (i64)sizeof(odji_canvas_shm_t)) < 0) {
+        log_str("cannot size sdr-canvas.shm\n");
+        sc1(SYS_close, shm_fd);
+        return 3;
+    }
     i64 shm_map = sc6(SYS_mmap, 0, (i64)sizeof(odji_canvas_shm_t),
                       PROT_RW, MAP_SHARED, shm_fd, 0);
     if (shm_map < 0 && shm_map > -4096) { log_str("mmap sdr-canvas.shm failed\n"); return 3; }
