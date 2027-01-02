@@ -173,18 +173,28 @@ configuration passes `--despiker neighbor` (wrapper default).
   the NTSC line comb, cross-colour averaging, the 13-tap equalizer and
   plateau/RGBA conversion, with single-Newton `vrecpeq` reciprocals and a
   one-reduction gamut legal/ceiling fast path. The display keeps the
-  row-buffered NEON NV12 scaler and per-row acquire fence but replaces 3x
-  nearest-neighbour luma replication with 3x centred triangle interpolation
-  (horizontal 5/8 centre + 3/8 neighbour, vertical 3/4 centre + 1/4
-  neighbour, convex `VRHADD` averages; UV stays baseline 2x2 nearest pair
-  expansion), writing the centre luma row directly and one vertical halo row
-  per band edge so rolling strips join continuously. Flat fields remain
-  bit-exact and the 3x grid/phase is unchanged; host qemu instruction count is
-  +6.36 % full-frame / +6.91 % strip band and synthetic display-scaling tests
-  improve multiburst luma PSNR 20.68->22.62 dB (SSIM 0.824->0.911), composite
-  23.67->24.75 dB, real-frame luma block-boundary gradient 6.94->1.71 (-75 %) horizontal /
-  2.69->1.10 (-59 %) vertical (edge width 3/3 -> 5/4 output px, slightly softer than
-  N3/G3's 4-tap cubic but with no ringing).  Offline replay on the canonical
+  row-buffered NEON NV12 scaler and per-row acquire fence. Its 3x luma
+  interpolation uses a clamped 4-tap Catmull-Rom `/32` horizontal cubic
+  (`(25*centre + 11*near - 3*opposite - far + 16) >> 5`, clamped to the
+  adjacent source pair so it never overshoots or rings) and vertical 3/4
+  centre + 1/4 neighbour blending, writing the centre luma row directly and
+  one vertical halo row per band edge so rolling strips join continuously;
+  UV stays baseline 2x2 nearest pair expansion. Flat fields remain bit-exact
+  and the 3x grid/phase is unchanged. Host scalar/NEON and full-frame/rolling
+  strip outputs are byte-exact; the horizontal cubic adds +27.3 % scaler
+  instructions (~+0.2 ms/field projected; live display thread 3.56 -> 3.81
+  ms/field measured), and synthetic display-scaling tests improve multiburst
+  luma PSNR 20.68->22.62 dB (SSIM 0.824->0.911), composite 23.67->24.75 dB,
+  real-frame luma block-boundary gradient 6.94->1.71 (-75 %) horizontal /
+  2.69->1.10 (-59 %) vertical (no ringing). A direct read-only `g2_panel_raw`
+  VOP0 VIDEO0 NV12 panel capture (960x540, 8 triangle vs 9 cubic frames,
+  baseline `analog_g2_daemon`) confirms sharper output: multiburst relative
+  fundamental amplitude +0.8/+2.6/+5.2/+9.3/+7.8/+14.1 % and RMS +1.3/+3.2/
+  +6.0/+8.0/+8.5/+14.2 % at 0.6/1.2/1.8/2.4/3.0/4.2 MHz, with staircase
+  10-90 edge widths 3.25/5.36/4.69/4.46 -> 3.09/5.33/4.61/4.39 px and
+  unchanged step levels. Bright-neutral coring relaxation (4..12 -> 3..9
+  codes) was tested and left out: replay bars/multiburst were effectively
+  unchanged while flat noise rose slightly. Offline replay on the canonical
   phase-I8 fixture (`--despiker neighbor`)
   improves multiburst relative contrast from old v41
   `1.0/0.60/0.32/0.14/0.043/0.041` to
@@ -219,11 +229,13 @@ configuration passes `--despiker neighbor` (wrapper default).
   over 131 s) daemon `fields`/`published` advanced 7,854 each (59.87/s) and
   stayed within two fields (raw demod ahead of publication, no drops),
   `good_dropped=0`, `free_wraps=0`, `rejected_vsync=0` for all samples.
-  Host suite 79 pass / 0 fail / 7 skipped, `tsc` clean, scalar/NEON display
-  paths byte-identical (`FAILS 0`). Final canonical
-  `tg dev build --platform=zv900 --only=analog` artifacts: `analog_g2`
-  44,752 B SHA-256 `fe55ab79...` and `analog_g2_daemon` 209,456 B SHA-256
-  `11349e17...`.
+  Host mod suite (current run) 54 pass / 0 fail / 3 skipped (aarch64-gcc
+  absent), scalar/NEON display paths byte-identical (`FAILS 0`). Final
+  canonical `tg dev build --platform=zv900 --only=analog` artifacts:
+  `analog_g2` 44,624 B SHA-256 `28494c97...` (clamped cubic display) and
+  `analog_g2_daemon` 209,456 B SHA-256 `11349e17...`; live cubic-only soak
+  held 60 fps, `good_dropped=0`, `free_wraps=0`, `rejected_vsync=0`,
+  `fields_incomplete=0`, `fail=0`.
 - **Live G3 A/B (LIVE + HOST, 2027-01-02).** G3 fw `01.00.1600` build
   `38460` ran Tinkerglass `0.5.0-dev-5eb96739-4c1918ef` + analog `0.11.1`
   (R1 5658 MHz NTSC, `video=1`, `sync=100`, `noise=0`, `-52 dB`, panel
