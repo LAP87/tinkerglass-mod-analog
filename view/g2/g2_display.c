@@ -48,6 +48,10 @@
 #endif
 
 #include "canvas_shm.h"
+#include "scan_window.h"
+#ifndef ODJI_G2_VIDEO0_TEST
+#include "viewer_session.h"
+#include <sys/prctl.h>
 #include "tg_contract.h"
 #include <sys/file.h>
 #include <signal.h>
@@ -56,6 +60,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <sys/wait.h>
+#endif
 
 #define G2V_OUT_W         1920u
 #define G2V_OUT_H         1080u
@@ -872,7 +877,6 @@ static void g2v_strip_reset_state(void)
     memset(g_strip_shadow, 0, sizeof g_strip_shadow);
     memset(g_strip_master_ver, 0, sizeof g_strip_master_ver);
     memset(g_inplace_ver, 0, sizeof g_inplace_ver);
-    g_inplace_started = 0;
     memset(g_buf_ledger, 0, sizeof g_buf_ledger);
     memset(g_strip_applied_seq, 0, sizeof g_strip_applied_seq);
     memset(g_strip_applied_field, 0, sizeof g_strip_applied_field);
@@ -1514,6 +1518,16 @@ static void *g2v_worker_main(void *arg)
                     strip_bands_hdr, g_have_on_pop);
         } else if (g_strip_rt.mode && !can_strip) {
             if (prep_buf) { g2v_buf_release(prep_buf); prep_buf = NULL; }
+            if (g_inplace_idx >= 0) {
+                /* The next full frame must use a different buffer until pop. */
+                pthread_mutex_lock(&g_buf_mtx);
+                g2v_buf_t *old = &g_bufs[g_inplace_idx];
+                old->seq = g_push_seq++;
+                old->state = g_inplace_started ? G2V_BUF_QUEUED : G2V_BUF_FREE;
+                pthread_mutex_unlock(&g_buf_mtx);
+                g_inplace_idx = -1;
+                g_inplace_started = 0;
+            }
             g_strip_rt.mode = 0;
             g2v_strip_reset_state();
             g2v_log("strip mode disabled -> legacy full-frame path "
@@ -1522,15 +1536,6 @@ static void *g2v_worker_main(void *arg)
         }
 
         if (g_strip_rt.mode) {
-            if (!inplace && g_inplace_idx >= 0) {
-                pthread_mutex_lock(&g_buf_mtx);
-                if (g_bufs[g_inplace_idx].state == G2V_BUF_OURS)
-                    g_bufs[g_inplace_idx].state = G2V_BUF_FREE;
-                pthread_mutex_unlock(&g_buf_mtx);
-                g_inplace_idx = -1;
-                g_inplace_started = 0;
-                g2v_log("inplace strip pipeline disabled");
-            }
             uint32_t cur_epoch = __atomic_load_n(&shm->hdr.reserved[3],
                                                  __ATOMIC_ACQUIRE);
             if (g_strip_rt.seeded && cur_epoch &&
@@ -1738,16 +1743,15 @@ static void *g2v_worker_main(void *arg)
             }
 
             if (inplace) {
-                /* Experimental in-place pipeline: one VIDEO0 buffer stays
-                 * latched while each changed strip band is scaled once into
-                 * it.  Writes avoid the panel scanline window; each panel
-                 * period submits the same fb again (no full-frame rescale). */
+                /* A latched buffer survives epoch changes, but not a switch
+                 * to full frames. Never take a queued buffer from that path. */
                 if (g_inplace_idx < 0) {
-                    g_inplace_idx = 0;
-                    g_bufs[g_inplace_idx].state = G2V_BUF_OURS;
+                    g2v_buf_t *fresh = g2v_buf_acquire();
+                    if (!fresh) { usleep(200); continue; }
+                    g_inplace_idx = (int)(fresh - g_bufs);
                     memset(g_inplace_ver, 0, sizeof g_inplace_ver);
                     g_inplace_started = 0;
-                    g2v_log("inplace strip pipeline enabled (buffer 0)");
+                    g2v_log("inplace strip pipeline enabled (buffer %d)", g_inplace_idx);
                 }
                 g2v_buf_t *ib = &g_bufs[g_inplace_idx];
                 uint32_t changed = 0;
@@ -1758,48 +1762,31 @@ static void *g2v_worker_main(void *arg)
                                              0u, ODJI_CANVAS_H);
                     for (uint32_t k = 0; k < G2V_PAIR_ROWS; k++)
                         g_inplace_ver[k] = g_strip_master_ver[k];
-                    g_inplace_started = 1;
                     changed = G2V_PAIR_ROWS;
                 } else if (g_strip_rt.update_gen != g_strip_rt.last_push_gen) {
                     uint32_t k = 0;
                     uint32_t deferred = 0;
-                    uint64_t last_v = __atomic_load_n(&g_vsync_last_us,
-                                                      __ATOMIC_RELAXED);
-                    uint64_t now_u = g2v_mono_us64();
-                    uint32_t period = g2v_period_est_us(
-                        __atomic_load_n(&g_vsync_period_q4,
-                                        __ATOMIC_RELAXED) >> 4);
-                    int have_scan = 0;
-                    uint32_t scan_row = 0;
-                    if (g_have_on_vsync && last_v && period &&
-                        __atomic_load_n(&g_vsync_dt_n, __ATOMIC_RELAXED) > 0 &&
-                        now_u >= last_v && now_u - last_v < 2ULL * period) {
-                        uint64_t since = (now_u - last_v) % period;
-                        const uint64_t blank_ns = 16ULL * 8986ULL;
-                        const uint64_t row_ns = 8986ULL;
-                        const uint64_t active_ns = 1080ULL * row_ns;
-                        if (since >= blank_ns && since - blank_ns < active_ns) {
-                            scan_row = (uint32_t)((since - blank_ns) / row_ns);
-                            have_scan = 1;
-                        }
-                    }
                     while (k < G2V_PAIR_ROWS) {
                         while (k < G2V_PAIR_ROWS &&
                                g_inplace_ver[k] == g_strip_master_ver[k]) k++;
-                        if (k >= G2V_PAIR_ROWS) break;
+                        if (k == G2V_PAIR_ROWS) break;
+                        int scan = -1;
+                        if (g_have_on_vsync &&
+                            __atomic_load_n(&g_vsync_dt_n, __ATOMIC_RELAXED)) {
+                            uint64_t last = __atomic_load_n(&g_vsync_last_us, __ATOMIC_RELAXED);
+                            uint32_t period = g2v_period_est_us(
+                                __atomic_load_n(&g_vsync_period_q4, __ATOMIC_RELAXED) >> 4);
+                            scan = g2v_scan_row(g2v_mono_us64(), last, period);
+                        }
                         uint32_t k0 = k;
-                        while (k < G2V_PAIR_ROWS &&
-                               g_inplace_ver[k] != g_strip_master_ver[k]) k++;
-                        uint32_t k1 = k;
-                        uint32_t out0 = 6u * k0;
-                        uint32_t out1 = 6u * k1;
-                        const uint32_t margin = 128u;
-                        if (have_scan &&
-                            !(scan_row + margin < out0 ||
-                              scan_row > out1 + margin)) {
+                        uint32_t k1 = g2v_ready_end(g_inplace_ver, g_strip_master_ver,
+                                                    k, G2V_PAIR_ROWS, scan);
+                        if (k0 == k1) {
                             deferred = 1;
+                            do { k++; } while (k < G2V_PAIR_ROWS && g2v_pair_busy(k, scan));
                             continue;
                         }
+                        k = k1;
                         g2v_scale_nv12_rows_fast(ib->y, ib->uv,
                                                  ib->y_stride,
                                                  ib->uv_stride,
@@ -1815,14 +1802,15 @@ static void *g2v_worker_main(void *arg)
                     }
                 }
                 scale_last = g2v_mono_us32() - t_scale0;
-                if (changed || pushed == 0) {
+                if (changed || !g_inplace_started) {
                     uint32_t now32 = g2v_mono_us32();
                     uint32_t t_push0 = g2v_mono_us32();
                     int prc = 0;
-                    if (pushed == 0) {
+                    if (!g_inplace_started) {
                         /* Latch the persistent buffer once; later updates are
                          * written in place. */
                         prc = p_push(inst, (int8_t)plane, &ib->fb);
+                        if (prc == 0) g_inplace_started = 1;
                     }
                     push_last = g2v_mono_us32() - t_push0;
                     last_rc = prc;
@@ -2336,8 +2324,10 @@ static void g2v_daemon_start(const char *run_dir, const char *ipc_dir)
     char *argv[] = { bin, "--phase-i8", "--strips", "8", "--freq", freq,
                      std_arg, "--pq", "sharp", "--deemph", "off", "--despiker", "off",
                      "--dir", (char *)ipc_dir, usb, NULL };
+    pid_t owner = getpid();
     pid_t pid = fork();
     if (pid == 0) {
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != owner) _exit(127);
         setsid();
         int nul = open("/dev/null", O_RDONLY);
         if (nul >= 0) { dup2(nul, 0); if (nul > 0) close(nul); }
@@ -2361,8 +2351,7 @@ static void g2v_daemon_ensure(const char *run_dir, const char *ipc_dir)
     g_daemon_retry_us = now;
     if (g_daemon_pid > 0) {
         int st = 0;
-        pid_t r = waitpid(g_daemon_pid, &st, WNOHANG);
-        if (r != g_daemon_pid) return;
+        if (!g2v_daemon_finished(g_daemon_pid, &st)) return;
         g2v_log("daemon exited (status=%d); waiting for Pigeon", st);
         g_daemon_pid = -1;
     }
@@ -2378,13 +2367,16 @@ static void g2v_daemon_stop(void)
         if (fd >= 0) { (void)!write(fd, "stop\n", 5); close(fd); }
         for (int i = 0; i < 15; i++) {
             int st;
-            if (waitpid(g_daemon_pid, &st, WNOHANG) == g_daemon_pid) { g_daemon_pid = -1; return; }
+            if (g2v_daemon_finished(g_daemon_pid, &st)) { g_daemon_pid = -1; return; }
             usleep(100000);
         }
         kill(g_daemon_pid, SIGTERM);
         usleep(200000);
-        kill(g_daemon_pid, SIGKILL);
-        waitpid(g_daemon_pid, NULL, 0);
+        int status;
+        if (!g2v_daemon_finished(g_daemon_pid, &status)) {
+            kill(g_daemon_pid, SIGKILL);
+            while (waitpid(g_daemon_pid, NULL, 0) < 0 && errno == EINTR) {}
+        }
         g_daemon_pid = -1;
     }
 }
@@ -2398,7 +2390,12 @@ int main(void)
     }
     snprintf(g_run_dir, sizeof g_run_dir, "%s", run);
     snprintf(g_ipc_dir, sizeof g_ipc_dir, "%s/tinkerglass-analog", TG_PATH_RAM_TMP);
-    mkdir(g_ipc_dir, 0755);
+    if (mkdir(g_ipc_dir, 0755) < 0 && errno != EEXIST) return 1;
+    int session = g2v_session_acquire(g_ipc_dir);
+    if (session < 0) {
+        fprintf(stderr, "analog_g2: receiver busy or IPC directory unavailable\n");
+        return 1;
+    }
     snprintf(g_cmd_path, sizeof g_cmd_path, "%s/analog.cmd", g_ipc_dir);
     g2v_build_paths(run);
     g2v_log_init();
@@ -2410,7 +2407,6 @@ int main(void)
     char kp[256];
     snprintf(kp, sizeof kp, "%s/%s", TG_PATH_INPUT_DIR, TG_G2_KEY_BUTTON_DEV);
     g_key_fd = open(kp, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    g2v_daemon_start(run, g_ipc_dir);
     g2v_pin_cpu(3);
     g_run = 1;
     g2v_worker_main(NULL);
@@ -2420,6 +2416,7 @@ int main(void)
     if (g_key_fd >= 0) close(g_key_fd);
     g2v_release_lease();
     g2v_log_flush(500);
+    close(session);
     return 0;
 }
 

@@ -484,6 +484,16 @@ static __attribute__((used, noreturn)) void raw_conv_entry(void) {
     }
 }
 
+static void raw_poll_commands(void) {
+    int stop_req = 0;
+    poll_cmd_file(g_raw_odji_dir, &g_demod, &g_raw_cmd_freq, &stop_req);
+    g_freq_mhz_shared = g_raw_cmd_freq;
+    if (stop_req) {
+        g_raw_stop_flag = 1U;
+        sc1(SYS_exit_thread, 0);
+    }
+}
+
 static __attribute__((used, noreturn)) void raw_demod_entry(void) {
     raw_set_thread_name("raw_demod");
     raw_pin_cpu(2);
@@ -515,7 +525,11 @@ static __attribute__((used, noreturn)) void raw_demod_entry(void) {
             } else {
                 idle_since = 0U;
             }
-            raw_futex_wait(&g_phase_head, head);
+            /* A stopped sender produces no further wakes. Keep the control
+             * path responsive without polling on every short USB gap. */
+            struct timespec timeout = {0, 100000000};
+            i64 rc = sc6(SYS_futex, (i64)&g_phase_head, 128, (i64)head, (i64)&timeout, 0, 0);
+            if (rc == -110) raw_poll_commands(); /* Linux ETIMEDOUT */
             continue;
         }
         idle_since = 0U;
@@ -571,15 +585,7 @@ static __attribute__((used, noreturn)) void raw_demod_entry(void) {
             last_fields = g_demod.frames_completed;
             demod_snap_write();
         }
-        if ((++g_raw_cmd_tick & 63U) == 0U) {
-            int stop_req = 0;
-            poll_cmd_file(g_raw_odji_dir, &g_demod, &g_raw_cmd_freq, &stop_req);
-            g_freq_mhz_shared = g_raw_cmd_freq;
-            if (stop_req) {
-                g_raw_stop_flag = 1U;
-                sc1(SYS_exit_thread, 0);
-            }
-        }
+        if ((++g_raw_cmd_tick & 63U) == 0U) raw_poll_commands();
     }
 }
 
