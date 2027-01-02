@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpDir } from "../../../host/leftovers.ts";
 import { ccSanitized, HAVE_CC } from "../../../host/testing.ts";
 
-for (const name of ["scan", "session", "pixels", "nv12"]) {
+for (const name of ["scan", "session", "pixels", "nv12", "rate"]) {
   const arm = name === "pixels" || name === "nv12";
   const skip = !HAVE_CC || process.platform === "win32" || (arm && process.arch !== "arm64");
   test(`G2 ${name}`, { skip }, () => {

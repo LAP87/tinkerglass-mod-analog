@@ -614,6 +614,7 @@ static void daemonize_self(const char *log_path) {
     }
 }
 
+#include "receiver_rate.h"
 #include "pigeon_raw_path.h"
 
 static u8  g_bench_buf[USB_URB_SZ] __attribute__((aligned(4096)));
@@ -985,8 +986,8 @@ int c_main(int argc, char **argv) {
             i64 dt_ns = (t_now.tv_sec - t_last.tv_sec) * 1000000000LL +
                         (t_now.tv_nsec - t_last.tv_nsec);
             u64 dt_ms = (dt_ns > 1000000LL) ? (u64)(dt_ns / 1000000LL) : 1000ULL;
-            u32 kbps = (u32)(win_bytes / dt_ms);
-            u32 fps = stream.published - last_pub_sec;
+            u32 kbps = g2_rate_kbytes(win_bytes, dt_ms);
+            u32 fps = g2_rate_fps(stream.published, last_pub_sec, dt_ms);
             u32 lock_duty_pct = stream.fields ? (stream.locked * 100U) / stream.fields : 0U;
             last_pub_sec = stream.published;
             win_bytes = 0U;
@@ -1008,7 +1009,7 @@ int c_main(int argc, char **argv) {
             log_str(" lock="); log_u32((u32)(g_demod.hsync_locked ? 1 : 0));
             log_str(" color="); log_u32((u32)(g_demod.color_locked ? 1 : 0));
             log_str(" rows="); log_u32(g_demod.rows_last_field);
-            log_str(" MB="); log_u32((u32)(total_bytes >> 20));
+            log_str(" MB="); log_u32((u32)(total_bytes / 1000000ULL));
             log_str("\n");
 
             if (bench_sec > 0U && (u32)(t_now.tv_sec - t_start.tv_sec) >= bench_sec) {
