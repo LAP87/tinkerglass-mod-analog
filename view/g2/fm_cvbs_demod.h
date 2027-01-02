@@ -34,6 +34,7 @@ int cvbs_start_worker(void);
 #define CVBS_OUT_W      640
 #define CVBS_OUT_H_MAX  288   /* 240 active lines NTSC, 288 active lines PAL (single field) */
 #define CVBS_DESPIKE_THR 1.3f   /* neighbor-relative phase-impulse threshold, rad/sample */
+#define CVBS_DESPIKE_THR_SHARP 2.4f   /* sharp path: preserve large legitimate chroma peaks */
 
 /* Lines held while the field position is unknown (a capture window may start anywhere
  * inside a field).  One 16 ms N3 window is ~251 NTSC lines and ~250 PAL lines, so 128
@@ -401,6 +402,10 @@ struct fm_cvbs_demod_t {
     float    px_fpf[CVBS_OUT_W];
     int      px_in[CVBS_OUT_W];
     float    px_fnf[CVBS_OUT_W];
+    /* Sharp-path Catmull-Rom cubic interpolation weights for px_frac/fpf/fnf. */
+    float    px_wc[CVBS_OUT_W][4];
+    float    px_wa[CVBS_OUT_W][4];
+    float    px_wb[CVBS_OUT_W][4];
     int      px_min_len;       /* line_len below this uses the scalar path */
     int      px_lo_ok;         /* 1 when the first pixel is past sc_margin */
 

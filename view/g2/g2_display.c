@@ -382,6 +382,57 @@ static inline void g2v_store_rows(uint8_t *dst, uint32_t stride,
  * The UV lookup interleaves [U0..7,V0..7] and repeats each pair three times.
  * Every store covers 48 visible bytes. Never read or overwrite ION padding.
  * row0/row1 use the same pair expansion as g2v_scale_3x_nv12_rows(). */
+static inline uint8x16_t g2v_y16_bgr(uint8x16_t b, uint8x16_t g, uint8x16_t r)
+{
+    uint16x8_t lo = vmull_u8(vget_low_u8(b), vdup_n_u8(16));
+    uint16x8_t hi = vmull_high_u8(b, vdupq_n_u8(16));
+    lo = vmlal_u8(lo, vget_low_u8(g), vdup_n_u8(157));
+    hi = vmlal_high_u8(hi, g, vdupq_n_u8(157));
+    lo = vmlal_u8(lo, vget_low_u8(r), vdup_n_u8(47));
+    hi = vmlal_high_u8(hi, r, vdupq_n_u8(47));
+    return vaddq_u8(vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8),
+                    vdupq_n_u8(16));
+}
+
+static inline void g2v_deint16(const uint32_t *s,
+                               uint8x16_t *b, uint8x16_t *g, uint8x16_t *r)
+{
+    const uint8_t *p = (const uint8_t *)s;
+    uint8x16_t v0 = vld1q_u8(p);
+    uint8x16_t v1 = vld1q_u8(p + 16);
+    uint8x16_t v2 = vld1q_u8(p + 32);
+    uint8x16_t v3 = vld1q_u8(p + 48);
+    uint8x16_t e01 = vuzp1q_u8(v0, v1), o01 = vuzp2q_u8(v0, v1);
+    uint8x16_t e23 = vuzp1q_u8(v2, v3), o23 = vuzp2q_u8(v2, v3);
+    *b = vuzp1q_u8(e01, e23);
+    *r = vuzp2q_u8(e01, e23);
+    *g = vuzp1q_u8(o01, o23);
+}
+
+static inline void g2v_expand48(uint8x16_t p, uint8x16_t *o0,
+                                uint8x16_t *o1, uint8x16_t *o2,
+                                const uint8_t idx[48])
+{
+    *o0 = vqtbl1q_u8(p, vld1q_u8(idx));
+    *o1 = vqtbl1q_u8(p, vld1q_u8(idx + 16));
+    *o2 = vqtbl1q_u8(p, vld1q_u8(idx + 32));
+}
+
+static inline void g2v_copy3_rows(uint8_t *d, uint32_t stride,
+                                  const uint8_t *row, uint32_t bytes)
+{
+    memcpy(d, row, bytes);
+    memcpy(d + stride, row, bytes);
+    memcpy(d + 2u * stride, row, bytes);
+}
+
+/* Wide NV12 path.  Luma is computed one source row at a time into a small
+ * row buffer, then copied to the three replicated output rows.  UV is
+ * computed from two sequential row passes using a 16-bit horizontal-pair
+ * scratch buffer, then expanded into a row buffer and copied three times.
+ * This avoids interleaving several 2048-stride output streams in one inner
+ * loop (which thrashes the Cortex-A55 store path) and avoids the slow LD4
+ * deinterleave.  Output is bit-identical to the old vld4 path. */
 static void g2v_scale_wide_rows(uint8_t *dy, uint8_t *duv, uint32_t ys,
                                 uint32_t us, const uint32_t *src,
                                 uint32_t row0, uint32_t row1)
@@ -400,30 +451,58 @@ static void g2v_scale_wide_rows(uint8_t *dy, uint8_t *duv, uint32_t ys,
     };
     static const uint8_t uvi[48] = {
         0,8,0,8,0,8, 1,9,1,9,1,9, 2,10,2,10,2,10, 3,11,3,11,3,11,
-        4,12,4,12,4,12, 5,13,5,13,5,13, 6,14,6,14,6,14, 7,15,7,15,7,15
+        4,12,4,12,4,12,5,13,5,13,5,13, 6,14,6,14,6,14, 7,15,7,15,7,15
     };
     _Static_assert(ODJI_CANVAS_W % 16 == 0 && ODJI_CANVAS_H % 2 == 0, "row geometry");
-    for (uint32_t y = row0; y < row1; y += 2u) {
-        const uint32_t *s = src + y * ODJI_CANVAS_W;
-        uint8_t *luma = dy + y * 3u * ys;
-        uint8_t *uv = duv + (y / 2u) * 3u * us;
+    uint8_t row[G2V_OUT_W] __attribute__((aligned(64)));
+    for (uint32_t y = row0; y < row1; y++) {
+        const uint32_t *s = src + (size_t)y * ODJI_CANVAS_W;
         for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 16u) {
-            uint8x16x4_t a = vld4q_u8((const uint8_t *)(s + x));
-            uint8x16x4_t b = vld4q_u8((const uint8_t *)(s + x + ODJI_CANVAS_W));
-            uint16x8_t sb = vpadalq_u8(vpaddlq_u8(a.val[0]), b.val[0]);
-            uint16x8_t sg = vpadalq_u8(vpaddlq_u8(a.val[1]), b.val[1]);
-            uint16x8_t sr = vpadalq_u8(vpaddlq_u8(a.val[2]), b.val[2]);
-            uint8x8_t u = g2v_chroma8(vmulq_n_u16(sb, 56),
-                                      vmlaq_n_u16(vmulq_n_u16(sr, 13), sg, 43));
-            uint8x8_t v = g2v_chroma8(vmulq_n_u16(sr, 56),
-                                      vmlaq_n_u16(vmulq_n_u16(sb, 5), sg, 51));
-            g2v_store_rows(luma + 3u*x, ys, g2v_y16(a), yi);
-            g2v_store_rows(luma + 3u*x + 3u*ys, ys, g2v_y16(b), yi);
-            g2v_store_rows(uv + 3u*x, us, vcombine_u8(u, v), uvi);
+            uint8x16_t b, g, r;
+            g2v_deint16(s + x, &b, &g, &r);
+            uint8x16_t o0, o1, o2;
+            g2v_expand48(g2v_y16_bgr(b, g, r), &o0, &o1, &o2, yi);
+            uint8_t *d = row + 3u * x;
+            vst1q_u8(d, o0);
+            vst1q_u8(d + 16, o1);
+            vst1q_u8(d + 32, o2);
         }
+        g2v_copy3_rows(dy + (size_t)y * 3u * ys, ys, row, G2V_OUT_W);
+    }
+    uint8_t urow[G2V_OUT_W] __attribute__((aligned(64)));
+    uint16x8_t hb[ODJI_CANVAS_W / 16u];
+    uint16x8_t hg[ODJI_CANVAS_W / 16u];
+    uint16x8_t hr[ODJI_CANVAS_W / 16u];
+    for (uint32_t y = row0; y < row1; y += 2u) {
+        const uint32_t *sa = src + (size_t)y * ODJI_CANVAS_W;
+        const uint32_t *sb = sa + ODJI_CANVAS_W;
+        for (uint32_t x = 0, j = 0; x < ODJI_CANVAS_W; x += 16u, j++) {
+            uint8x16_t b, g, r;
+            g2v_deint16(sa + x, &b, &g, &r);
+            hb[j] = vpaddlq_u8(b);
+            hg[j] = vpaddlq_u8(g);
+            hr[j] = vpaddlq_u8(r);
+        }
+        for (uint32_t x = 0, j = 0; x < ODJI_CANVAS_W; x += 16u, j++) {
+            uint8x16_t b, g, r;
+            g2v_deint16(sb + x, &b, &g, &r);
+            uint16x8_t sb2 = vaddq_u16(hb[j], vpaddlq_u8(b));
+            uint16x8_t sg2 = vaddq_u16(hg[j], vpaddlq_u8(g));
+            uint16x8_t sr2 = vaddq_u16(hr[j], vpaddlq_u8(r));
+            uint8x8_t u = g2v_chroma8(vmulq_n_u16(sb2, 56),
+                                      vmlaq_n_u16(vmulq_n_u16(sr2, 13), sg2, 43));
+            uint8x8_t v = g2v_chroma8(vmulq_n_u16(sr2, 56),
+                                      vmlaq_n_u16(vmulq_n_u16(sb2, 5), sg2, 51));
+            uint8x16_t o0, o1, o2;
+            g2v_expand48(vcombine_u8(u, v), &o0, &o1, &o2, uvi);
+            uint8_t *d = urow + 3u * x;
+            vst1q_u8(d, o0);
+            vst1q_u8(d + 16, o1);
+            vst1q_u8(d + 32, o2);
+        }
+        g2v_copy3_rows(duv + (size_t)(y / 2u) * 3u * us, us, urow, G2V_OUT_W);
     }
 }
-
 static void g2v_scale_wide(uint8_t *dy, uint8_t *duv, uint32_t ys, uint32_t us,
                            const uint32_t *src)
 {
@@ -959,9 +1038,19 @@ static int g2v_merge_strip_band_direct(const volatile odji_canvas_shm_ext_t *c,
     for (uint32_t y = desc->row0; y < desc->row1; y++) {
         uint32_t bit = y - desc->row0;
         if (!(desc->coverage[bit >> 5] & (1u << (bit & 31u)))) continue;
+#if defined(__aarch64__)
+        const odji_u32 *src = (const odji_u32 *)&c->base.pixels[y * ODJI_CANVAS_W];
+        odji_u32 *dst = &shadow[y * ODJI_CANVAS_W];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 4) {
+            uint32x4_t v = vld1q_u32(src + x);
+            vst1q_u32(dst + x, v);
+        }
+#else
         volatile const odji_u32 *src = &c->base.pixels[y * ODJI_CANVAS_W];
         odji_u32 *dst = &shadow[y * ODJI_CANVAS_W];
         for (uint32_t x = 0; x < ODJI_CANVAS_W; x++) dst[x] = src[x];
+#endif
         copied++;
     }
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -1543,47 +1632,45 @@ static void *g2v_worker_main(void *arg)
                         old_epoch, cur_epoch);
             }
             if (!g_strip_rt.seeded) {
-                uint32_t s0 = __atomic_load_n(&shm->hdr.seq, __ATOMIC_ACQUIRE);
-                if ((s0 & 1u) == 0u &&
-                    odji_canvas_shm_read(&shm_ext->base, &g_snap, 1) == 0 &&
-                    g_snap.hdr.magic == ODJI_CANVAS_MAGIC &&
-                    g_snap.hdr.w == ODJI_CANVAS_W &&
-                    g_snap.hdr.h == ODJI_CANVAS_H &&
-                    (g_snap.hdr.mode == 1u || g_snap.hdr.mode == 2u)) {
-                    memcpy(g_strip_shadow, g_snap.pixels,
-                           sizeof g_strip_shadow);
-                    g_strip_gen = 1;
-                    for (uint32_t k = 0; k < G2V_PAIR_ROWS; k++)
-                        g_strip_master_ver[k] = g_strip_gen;
-                    for (int i = 0; i < G2V_NBUF; i++)
-                        g_buf_ledger[i].valid = 0;
-                    memset(g_strip_applied_seq, 0, sizeof g_strip_applied_seq);
-                    memset(g_strip_applied_field, 0, sizeof g_strip_applied_field);
-                    memset(g_strip_applied_rev, 0, sizeof g_strip_applied_rev);
-                    memset(g_strip_applied_epoch, 0, sizeof g_strip_applied_epoch);
-                    g_strip_rt.epoch = g_snap.hdr.reserved[3];
-                    g_strip_rt.band_count = strip_bands_hdr;
-                    g_strip_rt.cur_field_id = g_snap.hdr.reserved[1];
-                    g_strip_rt.cur_field_bands =
-                        (strip_bands_hdr && strip_bands_hdr < 32u)
-                            ? ((1u << strip_bands_hdr) - 1u) : 0u;
-                    g_strip_rt.last_event_seq = __atomic_load_n(
-                        &shm->hdr.reserved[5], __ATOMIC_ACQUIRE);
-                    g_strip_rt.seeded = 1;
-                    g_strip_rt.update_gen = 1;
-                    g_strip_rt.last_push_gen = 0;
-                    g_strip_rt.last_ready32 = g2v_mono_us32();
-                    g_strip_rt.seeds++;
-                    last_activity_us = now;
-                    g2v_log("strip seed field=%u epoch=%u events=%u "
-                            "bands=%u gen=%llu",
-                            g_snap.hdr.reserved[1], g_strip_rt.epoch,
-                            g_strip_rt.last_event_seq, strip_bands_hdr,
-                            (unsigned long long)g_strip_gen);
-                } else {
-                    usleep(200);
-                    continue;
-                }
+                /* The strip writer holds the legacy seqlock odd for a whole
+                 * field, so a seq-even full-frame snapshot is almost never
+                 * available.  Start from a clean shadow and consume the next
+                 * complete strip field: every band is published during each
+                 * good field (partial as rows arrive, final at field end), so
+                 * the screen fills in within one field without racing the
+                 * in-place base payload or copying stale pixels from an
+                 * earlier daemon run. */
+                g_strip_gen = 1;
+                for (uint32_t k = 0; k < G2V_PAIR_ROWS; k++)
+                    g_strip_master_ver[k] = g_strip_gen;
+                for (int i = 0; i < G2V_NBUF; i++)
+                    g_buf_ledger[i].valid = 0;
+                memset(g_strip_applied_seq, 0, sizeof g_strip_applied_seq);
+                memset(g_strip_applied_field, 0, sizeof g_strip_applied_field);
+                memset(g_strip_applied_rev, 0, sizeof g_strip_applied_rev);
+                memset(g_strip_applied_epoch, 0, sizeof g_strip_applied_epoch);
+                g_strip_rt.epoch = __atomic_load_n(
+                    &shm->hdr.reserved[3], __ATOMIC_ACQUIRE);
+                g_strip_rt.band_count = strip_bands_hdr;
+                uint32_t cur_f = __atomic_load_n(
+                    &shm->hdr.reserved[1], __ATOMIC_ACQUIRE);
+                if (!cur_f)
+                    cur_f = __atomic_load_n(&shm->hdr.reserved[6], __ATOMIC_ACQUIRE);
+                g_strip_rt.cur_field_id = cur_f;
+                g_strip_rt.cur_field_bands =
+                    (strip_bands_hdr && strip_bands_hdr < 32u)
+                        ? ((1u << strip_bands_hdr) - 1u) : 0u;
+                g_strip_rt.last_event_seq = __atomic_load_n(
+                    &shm->hdr.reserved[5], __ATOMIC_ACQUIRE);
+                g_strip_rt.seeded = 1;
+                g_strip_rt.update_gen = 1;
+                g_strip_rt.last_push_gen = 0;
+                g_strip_rt.last_ready32 = g2v_mono_us32();
+                g_strip_rt.seeds++;
+                last_activity_us = now;
+                g2v_log("strip seed blank epoch=%u events=%u bands=%u gen=%llu",
+                        g_strip_rt.epoch, g_strip_rt.last_event_seq,
+                        strip_bands_hdr, (unsigned long long)g_strip_gen);
             }
 
             uint32_t ev = __atomic_load_n(&shm->hdr.reserved[5],
@@ -1730,9 +1817,9 @@ static void *g2v_worker_main(void *arg)
                 }
                 if (g_strip_rt.retry) {
                     /* A torn band or pre-empted read must be retried before
-                     * scaling/pushing or sleeping; otherwise the next field's
-                     * first band can overwrite the descriptor and leave the
-                     * previous field one band short. */
+                     * scaling/pushing, but yield briefly so the spin does not
+                     * steal CPU from the band writers. */
+                    usleep(20);
                     continue;
                 }
             }
@@ -1810,7 +1897,7 @@ static void *g2v_worker_main(void *arg)
                         changed += k1 - k0;
                     }
                     if (deferred) {
-                        usleep(100);
+                        usleep(200);
                         continue;
                     }
                 }
@@ -1884,7 +1971,7 @@ static void *g2v_worker_main(void *arg)
                         usleep(200);
                     }
                 }
-                usleep(100);
+                usleep(500);
                 continue;
             }
 
@@ -2334,7 +2421,7 @@ static void g2v_daemon_start(const char *run_dir, const char *ipc_dir)
     }
     const char *std_arg = !strcmp(std, "pal") ? "--pal" : "--ntsc";
     char *argv[] = { bin, "--phase-i8", "--strips", "8", "--freq", freq,
-                     std_arg, "--pq", "sharp", "--deemph", "off", "--despiker", "off",
+                     std_arg, "--pq", "sharp", "--deemph", "off", "--despiker", "neighbor",
                      "--dir", (char *)ipc_dir, usb, NULL };
     pid_t pid = fork();
     if (pid == 0) {
@@ -2411,7 +2498,7 @@ int main(void)
     snprintf(kp, sizeof kp, "%s/%s", TG_PATH_INPUT_DIR, TG_G2_KEY_BUTTON_DEV);
     g_key_fd = open(kp, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     g2v_daemon_start(run, g_ipc_dir);
-    g2v_pin_cpu(3);
+    g2v_pin_cpu(2);
     g_run = 1;
     g2v_worker_main(NULL);
     g_run = 0;
