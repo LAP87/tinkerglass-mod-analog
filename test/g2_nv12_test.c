@@ -27,8 +27,34 @@ static unsigned expected(int r, int x)
     return avg(c, avg(c, horizontal(next, x)));
 }
 
+static void strip_commit(void)
+{
+    static odji_canvas_shm_ext_t shm;
+    uint64_t versions[G2V_PAIR_ROWS] = {0}, gen = 0;
+    odji_canvas_strip_band_t d = {.seq=2, .row0=14, .row1=18, .coverage={9}};
+    odji_canvas_strip_band_t *live = &shm.strips.bands[0];
+    *live = d;
+    uint32_t *stage = &shm.base.pixels[14*640];
+    for (unsigned i = 0; i < 4*640; ++i) stage[i] = 0x123456;
+    /* The writer changed generation between our snapshot and final check. */
+    live->seq = 4;
+    assert(g2v_commit_staged_band(live, &d, stage, argb, versions, &gen) == -1);
+    assert(!argb[14*640] && !argb[17*640] && !gen && !versions[7] && !versions[8]);
+    live->seq = d.seq = 3;
+    assert(g2v_read_strip_band(&shm, 0, &d, argb, versions, &gen) == -1);
+    live->seq = d.seq = 4;
+    assert(g2v_read_strip_band(&shm, 0, &d, argb, versions, &gen) == 2);
+    assert(gen == 1 && versions[7] == 1 && versions[8] == 1);
+    assert(argb[14*640] == 0x123456 && argb[18*640-1] == 0x123456);
+    assert(!argb[15*640] && !argb[16*640]);
+    d.row1 = d.row0 + ODJI_CANVAS_STRIP_MAX_ROWS + 1;
+    assert(g2v_read_strip_band(&shm, 0, &d, argb, versions, &gen) == -1);
+    assert(gen == 1);
+}
+
 int main(void)
 {
+    strip_commit();
     uint32_t seed = 42;
     for (unsigned i = 0; i < ODJI_CANVAS_PIXELS; ++i) {
         seed = seed * 1664525u + 1013904223u;

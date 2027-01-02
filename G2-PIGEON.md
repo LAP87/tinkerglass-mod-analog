@@ -133,7 +133,7 @@ USB-mode and permanent-write symbols.
   worker filesystem writes cannot stall the field loop. The daemon pins the
   USB reaper to CPU0 (SCHED_FIFO 40), the demod thread to CPU2 (nice -20,
   SCHED_FIFO 60), and the two NEON pixel workers to CPU1 and CPU3 (nice -15,
-  SCHED_FIFO 55; width split 360/280 with a 52-pixel halo; worker 1 performs
+  SCHED_FIFO 55; width split 360/280 with a 76-pixel halo; worker 1 performs
   the post-batch temporal copy and rolling-band blit). Both workers always
   consume every batch slot, so switching between SHARP and AUTO/RESCUE keeps
   the two-worker queue aligned. It consumes phase-I8 via 32 URBs and a 2 MiB
@@ -151,7 +151,15 @@ USB-mode and permanent-write symbols.
   runtime flag `/data/tinkerglass/run/analog/g2-video0-nostrip` remains as a
   fallback selector for legacy full-frame VIDEO0 updates.
 
-## Bench results (LIVE, 2027-01-01)
+The rolling viewer stages up to one band (320 KiB) before committing covered
+rows to its shadow. A failed second sequence check leaves both the shadow
+and its version counters intact. Each bounded scanout update includes the
+triangle scaler’s extra luma line on either side in its exclusion window.
+
+## LAP87 reference bench results (LIVE, 2027-01-01)
+
+These measurements describe the upstream reference. Remeasure timing and
+image quality with the integration changes before claiming equivalent results.
 
 The G2 mod was installed and run live on the `10.00.81.98` (Android 39158)
 bench unit with the unit's own patched `za530` volatile image at 5658 MHz,

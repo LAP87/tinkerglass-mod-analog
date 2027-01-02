@@ -633,6 +633,51 @@ int g2v_merge_strip_band(uint32_t *shadow, uint64_t *pair_ver, uint64_t *gen,
     return (int)copied;
 }
 
+static int g2v_commit_staged_band(const volatile odji_canvas_strip_band_t *band,
+                                  const odji_canvas_strip_band_t *desc,
+                                  const uint32_t *stage, uint32_t *shadow,
+                                  uint64_t *pair_ver, uint64_t *gen)
+{
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&band->seq, __ATOMIC_ACQUIRE) != desc->seq) return -1;
+    return g2v_merge_strip_band(shadow, pair_ver, gen, desc, stage);
+}
+
+static int g2v_read_strip_band(const volatile odji_canvas_shm_ext_t *c,
+                               uint32_t idx,
+                               const odji_canvas_strip_band_t *desc,
+                               uint32_t *shadow, uint64_t *pair_ver,
+                               uint64_t *gen)
+{
+    if (!c || !desc || !shadow || !pair_ver || !gen) return -1;
+    if (idx >= ODJI_CANVAS_STRIP_MAX_BANDS || (desc->seq & 1u)) return -1;
+    if (desc->row0 >= desc->row1 || desc->row1 > ODJI_CANVAS_H) return -1;
+    if (desc->row1 - desc->row0 > ODJI_CANVAS_STRIP_MAX_ROWS) return -1;
+    /* The single display thread must discard a torn copy before a neighbour
+     * can sample it. Stage only the covered rows of one band. */
+    static uint32_t stage[ODJI_CANVAS_STRIP_MAX_ROWS * ODJI_CANVAS_W];
+    const volatile odji_canvas_strip_band_t *b = &c->strips.bands[idx];
+    if (__atomic_load_n(&b->seq, __ATOMIC_ACQUIRE) != desc->seq) return -1;
+    for (uint32_t y = desc->row0; y < desc->row1; y++) {
+        uint32_t bit = y - desc->row0;
+        if (!(desc->coverage[bit >> 5] & (1u << (bit & 31u)))) continue;
+#if defined(__aarch64__)
+        const odji_u32 *src = (const odji_u32 *)&c->base.pixels[y * ODJI_CANVAS_W];
+        odji_u32 *dst = &stage[bit * ODJI_CANVAS_W];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 4) {
+            uint32x4_t v = vld1q_u32(src + x);
+            vst1q_u32(dst + x, v);
+        }
+#else
+        volatile const odji_u32 *src = &c->base.pixels[y * ODJI_CANVAS_W];
+        odji_u32 *dst = &stage[bit * ODJI_CANVAS_W];
+        for (uint32_t x = 0; x < ODJI_CANVAS_W; x++) dst[x] = src[x];
+#endif
+    }
+    return g2v_commit_staged_band(b, desc, stage, shadow, pair_ver, gen);
+}
+
 /* Pure buffer-ledger helper: find the next contiguous set of canvas row pairs
  * whose master generation differs from the candidate buffer's ledger.  Returns
  * 1 and a [k0, k1) pair run, or 0 when the buffer is fully caught up. */
@@ -1113,49 +1158,6 @@ static int g2v_read_strip_desc(const volatile odji_canvas_shm_ext_t *c,
         return 0;
     }
     return -1;
-}
-
-/* Merge one validated band directly from shm into the persistent shadow
- * canvas without a staging copy.  Returns covered rows, or -1 if torn/changed. */
-static int g2v_merge_strip_band_direct(const volatile odji_canvas_shm_ext_t *c,
-                                       uint32_t idx,
-                                       const odji_canvas_strip_band_t *desc,
-                                       uint32_t *shadow, uint64_t *pair_ver,
-                                       uint64_t *gen)
-{
-    if (!c || !desc || !shadow || !pair_ver || !gen) return -1;
-    if (idx >= ODJI_CANVAS_STRIP_MAX_BANDS) return -1;
-    if (desc->row0 >= desc->row1 || desc->row1 > ODJI_CANVAS_H) return -1;
-    const volatile odji_canvas_strip_band_t *b = &c->strips.bands[idx];
-    if (__atomic_load_n(&b->seq, __ATOMIC_ACQUIRE) != desc->seq) return -1;
-    uint32_t copied = 0;
-    for (uint32_t y = desc->row0; y < desc->row1; y++) {
-        uint32_t bit = y - desc->row0;
-        if (!(desc->coverage[bit >> 5] & (1u << (bit & 31u)))) continue;
-#if defined(__aarch64__)
-        const odji_u32 *src = (const odji_u32 *)&c->base.pixels[y * ODJI_CANVAS_W];
-        odji_u32 *dst = &shadow[y * ODJI_CANVAS_W];
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        for (uint32_t x = 0; x < ODJI_CANVAS_W; x += 4) {
-            uint32x4_t v = vld1q_u32(src + x);
-            vst1q_u32(dst + x, v);
-        }
-#else
-        volatile const odji_u32 *src = &c->base.pixels[y * ODJI_CANVAS_W];
-        odji_u32 *dst = &shadow[y * ODJI_CANVAS_W];
-        for (uint32_t x = 0; x < ODJI_CANVAS_W; x++) dst[x] = src[x];
-#endif
-        copied++;
-    }
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    if (__atomic_load_n(&b->seq, __ATOMIC_ACQUIRE) != desc->seq) return -1;
-    uint64_t next_gen = ++(*gen);
-    for (uint32_t y = desc->row0; y < desc->row1; y++) {
-        uint32_t bit = y - desc->row0;
-        if (!(desc->coverage[bit >> 5] & (1u << (bit & 31u)))) continue;
-        pair_ver[y >> 1] = next_gen;
-    }
-    return (int)copied;
 }
 
 static uint32_t g2v_scale_dirty_buf(g2v_buf_t *b)
@@ -1867,7 +1869,7 @@ static int g2v_worker_main(void)
                         g_strip_rt.bands_skipped++;
                         continue;
                     }
-                    int copied = g2v_merge_strip_band_direct(
+                    int copied = g2v_read_strip_band(
                         shm_ext, i, &desc, g_strip_shadow,
                         g_strip_master_ver, &g_strip_gen);
                     if (copied < 0) {
